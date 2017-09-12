@@ -1,15 +1,15 @@
 # Licensed under a 3-clause BSD style license - see LICENSE.rst
 from __future__ import absolute_import, division, print_function, unicode_literals
+from collections import OrderedDict
 import numpy as np
 from astropy.io import fits
 from astropy.coordinates import Angle
 from astropy.units import Quantity
 from astropy.table import Table
 from ..utils.energy import EnergyBounds, Energy
-from ..utils.array import array_stats_str
 from ..utils.scripts import make_path
 from ..utils.nddata import NDDataArray, BinnedDataAxis
-from ..utils.fits import energy_axis_to_ebounds
+from ..utils.fits import energy_axis_to_ebounds, fits_table_to_table
 
 __all__ = [
     'EnergyDispersion',
@@ -17,48 +17,91 @@ __all__ = [
 ]
 
 
-class EnergyDispersion(NDDataArray):
+class EnergyDispersion(object):
     """Energy dispersion matrix.
 
-    We use a dense matrix (`numpy.ndarray`) for the energy dispersion matrix.
-    An alternative would be to store a sparse matrix
-    (`scipy.sparse.csc_matrix`).  It's not clear which would be more efficient
-    for typical gamma-ray energy dispersion matrices.
-
-    The most common file format for energy dispersion matrices is the RMF
-    (Redistribution Matrix File) format from X-ray astronomy:
-    http://heasarc.gsfc.nasa.gov/docs/heasarc/caldb/docs/summary/cal_gen_92_002_summary.html
+    Data format specification: :ref:`gadf:ogip-rmf`
 
     Parameters
     ----------
+    e_true_lo : `~astropy.units.Quantity`
+        Lower bin edges of true energy axis
+    e_true_hi : `~astropy.units.Quantity`
+        Upper bin edges of true energy axis
+    e_reco_lo : `~astropy.units.Quantity`
+        Lower bin edges of reconstruced energy axis
+    e_reco_hi : `~astropy.units.Quantity`
+        Upper bin edges of reconstruced energy axis
     data : array_like
-        2-dim energy dispersion matrix (probability density).
-    e_true : `~astropy.units.Quantity`, `~gammapy.utils.nddata.BinnedDataAxis`
-        Bin edges of true energy axis
-    e_reco : `~astropy.units.Quantity`, `~gammapy.utils.nddata.BinnedDataAxis`
-        Bin edges of reconstruced energy axis
+        2-dim energy dispersion matrix
     """
-    e_true = BinnedDataAxis(interpolation_mode='log')
-    """True energy axis"""
-    e_reco = BinnedDataAxis(interpolation_mode='log')
-    """Reconstructed energy axis"""
-    axis_names = ['e_true', 'e_reco']
-    """Axis names (in order)"""
-    interp_kwargs = dict(bounds_error=False, fill_value=0)
-    """Interpolation kwargs"""
+    default_interp_kwargs = dict(bounds_error=False, fill_value=0,
+                                 method='nearest')
+    """Default Interpolation kwargs for `~NDDataArray`. Fill zeros and do not
+    interpolate"""
+
+    def __init__(self, e_true_lo, e_true_hi, e_reco_lo, e_reco_hi, data,
+                 interp_kwargs=None, meta=None):
+        if interp_kwargs is None:
+            interp_kwargs = self.default_interp_kwargs
+        axes = [
+            BinnedDataAxis(e_true_lo, e_true_hi,
+                           interpolation_mode='log', name='e_true'),
+            BinnedDataAxis(e_reco_lo, e_reco_hi,
+                           interpolation_mode='log', name='e_reco')
+        ]
+        self.data = NDDataArray(axes=axes, data=data,
+                                interp_kwargs=interp_kwargs)
+        self.meta = OrderedDict(meta) if meta else OrderedDict()
+
+    def __str__(self):
+        ss = self.__class__.__name__
+        ss += '\n{}'.format(self.data)
+
+        return ss
+
+    def apply(self, data):
+        """Apply energy dispersion.
+
+        Computes the matrix product of ``data``
+        (which typically is model flux or counts in true energy bins)
+        with the energy dispersion matrix.
+
+        Parameters
+        ----------
+        data : array_like
+            1-dim data array.
+
+        Returns
+        -------
+        convolved_data : array
+            1-dim data array after multiplication with the energy dispersion matrix
+        """
+        if len(data) != self.e_true.nbins:
+            raise ValueError("Input size {} does not match true energy axis {}".format(
+                len(data), self.e_true.nbins))
+        return np.dot(data, self.data.data)
+
+    @property
+    def e_reco(self):
+        return self.data.axis('e_reco')
+
+    @property
+    def e_true(self):
+        return self.data.axis('e_true')
 
     @property
     def pdf_matrix(self):
-        """PDF matrix `~numpy.ndarray`
+        """PDF matrix `~numpy.ndarray`.
 
         Rows (first index): True Energy
         Columns (second index): Reco Energy
         """
-        return self.data
+        return self.data.data.value
 
     def pdf_in_safe_range(self, lo_threshold, hi_threshold):
-        """PDF matrix with bins outside threshold set to 0
-        
+        """PDF matrix with bins outside threshold set to 0.
+
         Parameters
         ----------
         lo_threshold : `~astropy.units.Quantity`
@@ -66,10 +109,10 @@ class EnergyDispersion(NDDataArray):
         hi_threshold : `~astropy.units.Quantity`
             High reco energy threshold
         """
-        data = self.data.copy()
-        idx = np.where((self.e_reco.data[:-1] < lo_threshold) |
-                       (self.e_reco.data[1:] > hi_threshold))
-        data[:,idx] = 0
+        data = self.pdf_matrix.copy()
+        idx = np.where((self.e_reco.lo < lo_threshold) |
+                       (self.e_reco.hi > hi_threshold))
+        data[:, idx] = 0
         return data
 
     @classmethod
@@ -96,12 +139,12 @@ class EnergyDispersion(NDDataArray):
         """
         from scipy.special import erf
 
-        # Init array without data
-        retval = cls(e_true=e_true, e_reco=e_reco)
+        e_reco = EnergyBounds(e_reco)
+        e_true = EnergyBounds(e_true)
 
         # erf does not work with Quantities
-        reco = retval.e_reco.data.to('TeV').value
-        true = retval.e_true.nodes.to('TeV').value
+        reco = e_reco.to('TeV').value
+        true = e_true.log_centers.to('TeV').value
         migra_min = np.log10(reco[:-1] / true[:, np.newaxis])
         migra_max = np.log10(reco[1:] / true[:, np.newaxis])
 
@@ -109,21 +152,30 @@ class EnergyDispersion(NDDataArray):
                     - erf(migra_min / (np.sqrt(2.) * sigma)))
 
         pdf[np.where(pdf < pdf_threshold)] = 0
-        retval.data = pdf
 
-        return retval
+        e_lo, e_hi = (e_true[:-1], e_true[1:])
+        ereco_lo, ereco_hi = (e_reco[:-1], e_reco[1:])
+        return cls(e_true_lo=e_lo, e_true_hi=e_hi,
+                   e_reco_lo=ereco_lo, e_reco_hi=ereco_hi, data=pdf)
 
     @classmethod
-    def from_hdulist(cls, hdu_list):
+    def from_hdulist(cls, hdulist, hdu1='MATRIX', hdu2='EBOUNDS'):
         """Create `EnergyDispersion` object from `~astropy.io.fits.HDUList`.
 
         Parameters
         ----------
-        hdu_list : `~astropy.io.fits.HDUList`
+        hdulist : `~astropy.io.fits.HDUList`
             HDU list with ``MATRIX`` and ``EBOUNDS`` extensions.
+        hdu1 : str, optional
+            HDU containing the energy dispersion matrix, default: MATRIX
+        hdu2 : str, optional
+            HDU containing the energy axis information, default, EBOUNDS
         """
-        data = hdu_list['MATRIX'].data
-        header = hdu_list['MATRIX'].header
+        matrix_hdu = hdulist[hdu1]
+        ebounds_hdu = hdulist[hdu2]
+
+        data = matrix_hdu.data
+        header = matrix_hdu.header
 
         pdf_matrix = np.zeros([len(data), header['DETCHANS']], dtype=np.float64)
 
@@ -136,14 +188,37 @@ class EnergyDispersion(NDDataArray):
                         'MATRIX')[m_start:m_start + l.field('N_CHAN')[k]]
                     m_start += l.field('N_CHAN')[k]
 
-        e_reco = EnergyBounds.from_ebounds(hdu_list['EBOUNDS'])
-        e_true = EnergyBounds.from_rmf_matrix(hdu_list['MATRIX'])
+        e_reco = EnergyBounds.from_ebounds(ebounds_hdu)
+        e_true = EnergyBounds.from_rmf_matrix(matrix_hdu)
 
-        return cls(data=pdf_matrix, e_true=e_true, e_reco=e_reco)
+        return cls(e_true_lo=e_true.lower_bounds, e_true_hi=e_true.upper_bounds,
+                   e_reco_lo=e_reco.lower_bounds, e_reco_hi=e_reco.upper_bounds,
+                   data=pdf_matrix)
+
+    @classmethod
+    def read(cls, filename, hdu1='MATRIX', hdu2='EBOUNDS', **kwargs):
+        """Read from file.
+
+        Parameters
+        ----------
+        filename : `~gammapy.extern.pathlib.Path`, str
+            File to read
+        hdu1 : str, optional
+            HDU containing the energy dispersion matrix, default: MATRIX
+        hdu2 : str, optional
+            HDU containing the energy axis information, default, EBOUNDS
+        """
+        filename = make_path(filename)
+        hdulist = fits.open(str(filename), **kwargs)
+        try:
+            return cls.from_hdulist(hdulist, hdu1=hdu1, hdu2=hdu2)
+        except KeyError:
+            msg = 'File {} contains no HDU "{}"'.format(filename, hdu)
+            msg += '\n Available {}'.format([_.name for _ in hdulist])
+            raise ValueError(msg)
 
     def to_hdulist(self, **kwargs):
-        """
-        Convert RM to FITS HDU list format.
+        """Convert RMF to FITS HDU list format.
 
         Parameters
         ----------
@@ -185,7 +260,7 @@ class EnergyDispersion(NDDataArray):
         hdu = fits.BinTableHDU.from_columns([c0, c1, c2, c3, c4, c5],
                                             header=header, name=name)
 
-        ebounds = energy_axis_to_ebounds(self.e_reco)
+        ebounds = energy_axis_to_ebounds(self.e_reco.bins)
         prim_hdu = fits.PrimaryHDU()
 
         return fits.HDUList([prim_hdu, hdu, ebounds])
@@ -193,11 +268,9 @@ class EnergyDispersion(NDDataArray):
     def to_table(self):
         """Convert to `~astropy.table.Table`.
 
-        The ouput table is in the OGIP RMF format.
+        The output table is in the OGIP RMF format.
         http://heasarc.gsfc.nasa.gov/docs/heasarc/caldb/docs/memos/cal_gen_92_002/cal_gen_92_002.html#Tab:1
         """
-        table = Table()
-
         rows = self.pdf_matrix.shape[0]
         n_grp = []
         f_chan = np.ndarray(dtype=np.object, shape=rows)
@@ -205,7 +278,7 @@ class EnergyDispersion(NDDataArray):
         matrix = np.ndarray(dtype=np.object, shape=rows)
 
         # Make RMF type matrix
-        for i, row in enumerate(self.data.value):
+        for i, row in enumerate(self.data.data.value):
             subsets = 1
             pos = np.nonzero(row)[0]
             borders = np.where(np.diff(pos) != 1)[0]
@@ -215,7 +288,7 @@ class EnergyDispersion(NDDataArray):
             n_chan_temp = np.asarray([val.size for val in groups])
             try:
                 f_chan_temp = np.asarray([val[0] for val in groups])
-            except(IndexError):
+            except IndexError:
                 f_chan_temp = np.zeros(1)
 
             n_grp.append(n_grp_temp)
@@ -223,36 +296,45 @@ class EnergyDispersion(NDDataArray):
             n_chan[i] = n_chan_temp
             matrix[i] = row[pos]
 
-        table['ENERG_LO'] = self.e_true.data[:-1]
-        table['ENERG_HI'] = self.e_true.data[1:]
-        table['N_GRP'] = np.asarray(n_grp, dtype=np.int16)
+        n_grp = np.asarray(n_grp, dtype=np.int16)
+
+        # Get total number of groups and channel subsets
+        numgrp, numelt = 0, 0
+        for val, val2 in zip(n_grp, n_chan):
+            numgrp += np.sum(val)
+            numelt += np.sum(val2)
+
+        table = Table()
+
+        table['ENERG_LO'] = self.e_true.lo
+        table['ENERG_HI'] = self.e_true.hi
+        table['N_GRP'] = n_grp
         table['F_CHAN'] = f_chan
         table['N_CHAN'] = n_chan
         table['MATRIX'] = matrix
 
-        # Get total number of groups and channel subsets
-        numgrp, numelt = 0, 0
-        for val, val2 in zip(table['N_GRP'], table['N_CHAN']):
-            numgrp += np.sum(val)
-            numelt += np.sum(val2)
+        table.meta = OrderedDict([
+            ('name', 'MATRIX'),
+            ('chantype', 'PHA'),
+            ('hduclass', 'OGIP'),
+            ('hduclas1', 'RESPONSE'),
+            ('hduclas2', 'RSP_MATRIX'),
+            ('detchans', self.e_reco.nbins),
+            ('numgrp', numgrp),
+            ('numelt', numelt),
+            ('tlmin4', 0),
+        ])
 
-        meta = dict(name='MATRIX',
-                    chantype='PHA',
-                    hduclass='OGIP',
-                    hduclas1='RESPONSE',
-                    hduclas2='RSP_MATRIX',
-                    detchans=self.e_reco.nbins,
-                    numgrp=numgrp,
-                    numelt=numelt,
-                    tlmin4=0,
-                    )
-
-        table.meta = meta
         return table
 
+    def write(self, filename, **kwargs):
+        """Write to file."""
+        filename = make_path(filename)
+        self.to_hdulist().writeto(str(filename), **kwargs)
+
     def get_resolution(self, e_true):
-        """Get energy resolution for a fiven true energy
-        
+        """Get energy resolution for a given true energy.
+
         Resolution is the 1 sigma containment of the energy dispersion PDF.
 
         Parameters
@@ -261,15 +343,15 @@ class EnergyDispersion(NDDataArray):
             True energy
         """
         # Variance is 2nd moment of PDF
-        pdf = self.evaluate(e_true=e_true)
+        pdf = self.data.evaluate(e_true=e_true)
         mean = self._get_mean(e_true)
         temp = (self.e_reco._interp_nodes() - mean) ** 2
         var = np.sum(temp * pdf)
         return np.sqrt(var)
 
     def get_bias(self, e_true):
-        r"""Get reconstruction bias for a given true energy
-        
+        r"""Get reconstruction bias for a given true energy.
+
         Bias is defined as
 
         .. math::
@@ -283,99 +365,84 @@ class EnergyDispersion(NDDataArray):
         """
         mean = self._get_mean(e_true)
         e_reco = (10 ** mean) * self.e_reco.unit
-        bias = (e_true - e_reco) / e_true
+        bias = (e_reco - e_true) / e_true
         return bias
 
     def _get_mean(self, e_true):
-        r"""Get mean log reconstructed energy
-        """
+        """Get mean log reconstructed energy."""
         # Reconstructed energy is 1st moment of PDF
-        pdf = self.evaluate(e_true=e_true)
-        norm = np.sum(pdf)
-        temp = np.sum(pdf * self.e_reco._interp_nodes())
+        pdf = self.data.evaluate(e_true=e_true)
+        norm = np.sum(pdf, axis=pdf.ndim-1)
+        temp = np.sum(pdf * self.e_reco._interp_nodes(), axis=pdf.ndim-1)
         return temp / norm
 
-    def apply(self, data, e_reco=None):
-        """Apply energy dispersion.
-
-        Computes the matrix product of ``data``
-        (which typically is model flux or counts in true energy bins)
-        with the energy dispersion matrix.
-
-        Parameters
-        ----------
-        data : array_like
-            1-dim data array.
-        e_reco : `~astropy.units.Quantity`, optional
-            Desired energy binning of the convolved data, if provided the
-            `~gammapy.irf.EnergyDispersion` is evaluated at the log centers of
-            the energy axis.
-
-        Returns
-        -------
-        convolved_data : array
-            1-dim data array after multiplication with the energy dispersion matrix
-        """
-        if e_reco is None:
-            e_reco = self.e_reco.nodes
-        else:
-            e_reco = np.sqrt(e_reco[:-1] * e_reco[1:])
-        edisp_pdf = self.evaluate(e_reco=e_reco)
-        return np.dot(data, edisp_pdf)
-
     def _extent(self):
-        """Extent (x0, x1, y0, y1) for plotting (4x float)
+        """Extent (x0, x1, y0, y1) for plotting (4x float).
 
         x stands for true energy and y for reconstructed energy
         """
-        x = self.e_reco.data[[0, -1]].value
-        y = self.e_true.data[[0, -1]].value
+        x = self.e_true.bins[[0, -1]].value
+        y = self.e_reco.bins[[0, -1]].value
         return x[0], x[1], y[0], y[1]
 
-    def plot_matrix(self, ax=None, show_energy=None, **kwargs):
-        """Plot PDF matrix
-        
+    def plot_matrix(self, ax=None, show_energy=None, add_cbar=False, **kwargs):
+        """Plot PDF matrix.
+
         Parameters
         ----------
         ax : `~matplotlib.axes.Axes`, optional
-            Axis    
+            Axis
         show_energy : `~astropy.units.Quantity`, optional
             Show energy, e.g. threshold, as vertical line
+        add_cbar : bool
+            Add a colorbar to the plot.
+
+        Returns
+        -------
+        ax : `~matplotlib.axes.Axes`
+            Axis
         """
         import matplotlib.pyplot as plt
         from matplotlib.colors import PowerNorm
 
-        kwargs.setdefault('cmap', 'afmhot')
-        kwargs.setdefault('origin', 'bottom')
-        kwargs.setdefault('interpolation', 'nearest')
-        kwargs.setdefault('norm', PowerNorm(gamma=0.5))
+        kwargs.setdefault('cmap', 'GnBu')
+        norm = PowerNorm(gamma=0.5)
+        kwargs.setdefault('norm', norm)
 
         ax = plt.gca() if ax is None else ax
 
-        image = self.pdf_matrix.transpose()
-        cax = ax.imshow(image, extent=self._extent(), **kwargs)
+        e_true = self.e_true.bins
+        e_reco = self.e_reco.bins
+        x = e_true.value
+        y = e_reco.value
+        z = self.pdf_matrix
+        caxes = ax.pcolormesh(x, y, z.T, **kwargs)
+
         if show_energy is not None:
             ener_val = Quantity(show_energy).to(self.reco_energy.unit).value
-            ax.hlines(ener_val, 0, 200200,
-                      linestyles='dashed')
-        ax.set_ylabel('True energy (TeV)')
-        ax.set_xlabel('Reco energy (TeV)')
+            ax.hlines(ener_val, 0, 200200, linestyles='dashed')
+
+        if add_cbar:
+            label = 'Probability density (A.U.)'
+            cbar = ax.figure.colorbar(caxes, ax=ax, label=label)
+
+        ax.set_xlabel('True energy ({unit})'.format(unit=e_true.unit))
+        ax.set_ylabel('Reco energy ({unit})'.format(unit=e_reco.unit))
         ax.set_xscale('log')
         ax.set_yscale('log')
-
-        fig = ax.figure
-        cbar = fig.colorbar(cax)
+        ax.set_xlim(x.min(), x.max())
+        ax.set_ylim(y.min(), y.max())
         return ax
 
     def plot_bias(self, ax=None, **kwargs):
         """Plot reconstruction bias.
-        
-        see :func:`~gammapy.irf.EnergyDispersion.get_bias`
+
+        See `~gammapy.irf.EnergyDispersion.get_bias` method.
 
         Parameters
         ----------
         ax : `~matplotlib.axes.Axes`, optional
-            Axis    
+            Axis
         """
         import matplotlib.pyplot as plt
 
@@ -391,8 +458,8 @@ class EnergyDispersion(NDDataArray):
         return ax
 
     def to_sherpa(self, name):
-        """Return `~sherpa.astro.data.DataARF`
-        
+        """Convert to `sherpa.astro.data.DataARF`.
+
         Parameters
         ----------
         name : str
@@ -401,7 +468,7 @@ class EnergyDispersion(NDDataArray):
         from sherpa.astro.data import DataRMF
         from sherpa.utils import SherpaInt, SherpaUInt, SherpaFloat
 
-        # Need to modify RMF data 
+        # Need to modify RMF data
         # see https://github.com/sherpa/sherpa/blob/master/sherpa/astro/io/pyfits_backend.py#L727
 
         table = self.to_table()
@@ -417,166 +484,177 @@ class EnergyDispersion(NDDataArray):
         matrix = np.concatenate([row for row in matrix])
         matrix = matrix.astype(SherpaFloat)
 
-        # TODO: Not sure if we need this if statement
-        if f_chan.ndim > 1 and n_chan.ndim > 1:
-            f_chan = []
-            n_chan = []
-            for grp, fch, nch, in izip(n_grp, f_chan, n_chan):
-                for i in xrange(grp):
-                    f_chan.append(fch[i])
-                    n_chan.append(nch[i])
+        good = n_grp > 0
+        f_chan = f_chan[good]
+        n_chan = n_chan[good]
 
-            f_chan = numpy.asarray(f_chan, SherpaUInt)
-            n_chan = numpy.asarray(n_chan, SherpaUInt)
-        else:
-            if len(n_grp) == len(f_chan):
-                good = n_grp > 0
-                f_chan = f_chan[good]
-                n_chan = n_chan[good]
-
-        kwargs = dict(
-            name = name,
-            energ_lo = table['ENERG_LO'].quantity.to('keV').value.astype(SherpaFloat),
-            energ_hi = table['ENERG_HI'].quantity.to('keV').value.astype(SherpaFloat),
-            matrix = matrix,
-            n_grp = n_grp,
-            n_chan = n_chan,
-            f_chan = f_chan,
-            detchans= self.e_reco.nbins,
-            e_min = self.e_reco.data[:-1].to('keV').value,
-            e_max = self.e_reco.data[1:].to('keV').value,
+        return DataRMF(
+            name=name,
+            energ_lo=table['ENERG_LO'].quantity.to('keV').value.astype(SherpaFloat),
+            energ_hi=table['ENERG_HI'].quantity.to('keV').value.astype(SherpaFloat),
+            matrix=matrix,
+            n_grp=n_grp,
+            n_chan=n_chan,
+            f_chan=f_chan,
+            detchans=self.e_reco.nbins,
+            e_min=self.e_reco.lo.to('keV').value,
+            e_max=self.e_reco.hi.to('keV').value,
             offset=0,
         )
-
-        return DataRMF(**kwargs)
 
 
 class EnergyDispersion2D(object):
     """Offset-dependent energy dispersion matrix.
 
+    Data format specification: :ref:`gadf:edisp_2d`
+
     Parameters
     ----------
-    etrue_lo : `~gammapy.utils.energy.Energy`
-        True energy lower bounds
-    etrue_hi : `~gammapy.utils.energy.Energy`
-        True energy upper bounds
+    e_true_lo : `~astropy.units.Quantity`
+        True energy axis lower bounds
+    e_true_hi : `~astropy.units.Quantity`
+        True energy axis upper bounds
     migra_lo : `~numpy.ndarray`, list
-        Migration lower bounds
+        Migration axis lower bounds
     migra_hi : `~numpy.ndarray`, list
-        Migration upper bounds
+        Migration axis upper bounds
     offset_lo : `~astropy.coordinates.Angle`
-        Offset lower bounds
+        Offset axis lower bounds
     offset_hi : `~astropy.coordinates.Angle`
-        Offset lower bounds
-    dispersion : `~numpy.ndarray`
+        Offset axis upper bounds
+    data : `~numpy.ndarray`
         PDF matrix
-    interp_kwargs : dict or None
-        Interpolation parameter dict passed to `scipy.interpolate.RegularGridInterpolator`.
-        If you pass ``None``, the default ``interp_params=dict(bounds_error=False, fill_value=0)`` is used.
 
     Examples
     --------
+    Read energy dispersion from disk and create RMF matrix
 
-    Plot migration histogram for a given offset and true energy
-
-    .. plot::
-        :include-source:
-
-        import matplotlib.pyplot as plt
-        from gammapy.irf import EnergyDispersion2D
-        filename = '$GAMMAPY_EXTRA/test_datasets/irf/hess/pa/hess_edisp_2d_023523.fits.gz'
-        edisp = EnergyDispersion2D.read(filename, hdu='ENERGY DISPERSION')
-        edisp.plot_migration()
-        plt.xlim(0, 4)
-
-
-    Plot evolution of bias and resolution as a function of true energy
-    for a given offset
-
-    .. plot::
-        :include-source:
-
-        import matplotlib.pyplot as plt
-        import numpy as np
-        from gammapy.irf import EnergyDispersion2D
-        from gammapy.utils.energy import Energy
-        from astropy.coordinates import Angle
-        filename = '$GAMMAPY_EXTRA/test_datasets/irf/hess/pa/hess_edisp_2d_023523.fits.gz'
-        edisp = EnergyDispersion2D.read(filename, hdu='ENERGY DISPERSION')
-        migra = np.linspace(0.1,2,80)
-        e_true = Energy.equal_log_spacing(0.13,60,60,'TeV')
-        offset = Angle([0.554], 'deg')
-        edisp.plot_bias(offset=offset, e_true=e_true, migra=migra)
-        plt.xscale('log')
-
-    Create RMF matrix
-
-    .. plot::
-        :include-source:
-
-        import matplotlib.pyplot as plt
-        from gammapy.irf import EnergyDispersion2D
-        from gammapy.utils.energy import EnergyBounds
-        filename = '$GAMMAPY_EXTRA/test_datasets/irf/hess/pa/hess_edisp_2d_023523.fits.gz'
-        edisp = EnergyDispersion2D.read(filename, hdu='ENERGY DISPERSION')
-        e_axis = EnergyBounds.equal_log_spacing(0.1,20,60, 'TeV')
-        rmf = edisp.to_energy_dispersion('1.2 deg', e_reco = e_axis, e_true = e_axis)
-        rmf.plot_matrix()
-        plt.loglog()
-
+    >>> from gammapy.irf import EnergyDispersion2D
+    >>> from gammapy.utils.energy import EnergyBounds
+    >>> filename = '$GAMMAPY_EXTRA/test_datasets/irf/hess/pa/hess_edisp_2d_023523.fits.gz'
+    >>> edisp = EnergyDispersion2D.read(filename, hdu='ENERGY DISPERSION')
+    >>> print(edisp)
+    EnergyDispersion2D
+    NDDataArray summary info
+    e_true         : size =    15, min =  0.125 TeV, max = 80.000 TeV
+    migra          : size =   100, min =  0.051, max = 10.051
+    offset         : size =     6, min =  0.125 deg, max =  2.500 deg
+    Data           : size =  9000, min =  0.000, max =  3.405
+    >>> e_axis = EnergyBounds.equal_log_spacing(0.1,20,60, 'TeV')
+    >>> offset = '1.2 deg'
+    >>> rmf = edisp.to_energy_dispersion(offset=offset, e_reco=e_axis, e_true=e_axis)
+    >>> print(rmf)
+    EnergyDispersion
+    NDDataArray summary info
+    e_true         : size =    60, min =  0.105 TeV, max = 19.136 TeV
+    e_reco         : size =    60, min =  0.105 TeV, max = 19.136 TeV
+    Data           : size =  3600, min =  0.000, max =  0.266
     """
+    default_interp_kwargs = dict(bounds_error=False, fill_value=None)
+    """Default Interpolation kwargs for `~gammapy.utils.nddata.NDDataArray`. Extrapolate."""
 
-    def __init__(self, etrue_lo, etrue_hi, migra_lo, migra_hi, offset_lo,
-                 offset_hi, dispersion, interp_kwargs=None):
+    def __init__(self, e_true_lo, e_true_hi, migra_lo, migra_hi, offset_lo,
+                 offset_hi, data, interp_kwargs=None):
+        if interp_kwargs is None:
+            interp_kwargs = self.default_interp_kwargs
+        axes = [
+            BinnedDataAxis(e_true_lo, e_true_hi,
+                           interpolation_mode='log', name='e_true'),
+            BinnedDataAxis(migra_lo, migra_hi,
+                           interpolation_mode='linear', name='migra'),
+            BinnedDataAxis(offset_lo, offset_hi,
+                           interpolation_mode='linear', name='offset')
+        ]
+        self.data = NDDataArray(axes=axes, data=data,
+                                interp_kwargs=interp_kwargs)
 
-        if not isinstance(etrue_lo, Quantity) or not isinstance(etrue_hi, Quantity):
-            raise ValueError("Energies must be Quantity objects.")
-        if not isinstance(offset_lo, Angle) or not isinstance(offset_hi, Angle):
-            raise ValueError("Offsets must be Angle objects.")
 
-        self.migra_lo = migra_lo
-        self.migra_hi = migra_hi
-        self.offset_lo = offset_lo
-        self.offset_hi = offset_hi
-        self.dispersion = dispersion
+    def __str__(self):
+        ss = self.__class__.__name__
+        ss += '\n{}'.format(self.data)
 
-        self.ebounds = EnergyBounds.from_lower_and_upper_bounds(etrue_lo, etrue_hi)
-        self.energy = self.ebounds.log_centers
-        self.offset = (offset_hi + offset_lo) / 2
-        self.migra = (migra_hi + migra_lo) / 2
+        return ss
 
-        if not interp_kwargs:
-            interp_kwargs = dict(bounds_error=False, fill_value=0)
+    @property
+    def e_true(self):
+        """True energy axis"""
+        return self.data.axis('e_true')
 
-        self._prepare_linear_interpolator(interp_kwargs)
+    @property
+    def migra(self):
+        """Energy migration axis"""
+        return self.data.axis('migra')
+
+    @property
+    def offset(self):
+        """Offset axis"""
+        return self.data.axis('offset')
 
     @classmethod
-    def from_fits(cls, hdu):
-        """Create from a FITS HDU.
+    def from_gauss(cls, e_true, migra, bias, sigma, offset):
+        """Create Gaussian `EnergyDispersion2D` matrix.
 
-        Parameters
-        ----------
-        hdu : `~astropy.io.fits.BinTableHDU`
-            ``ENERGY DISPERSION`` extension.
+         The output matrix will be Gaussian in (e_true / e_reco).
+         bias and sigma should be either floats or arrays of same dimension than e_true.
+         Note that, the output matrix is flat in offset.
 
-        """
-        data = hdu.data
-        header = hdu.header
-        e_lo = EnergyBounds(data['ETRUE_LO'].squeeze(), header['TUNIT1'])
-        e_hi = EnergyBounds(data['ETRUE_HI'].squeeze(), header['TUNIT2'])
-        o_lo = Angle(data['THETA_LO'].squeeze(), header['TUNIT5'])
-        o_hi = Angle(data['THETA_HI'].squeeze(), header['TUNIT6'])
-        m_lo = data['MIGRA_LO'].squeeze()
-        m_hi = data['MIGRA_HI'].squeeze()
-        matrix = data['MATRIX'].squeeze()
+         Parameters
+         ----------
+         e_true : `~astropy.units.Quantity`, `~gammapy.utils.nddata.BinnedDataAxis`
+             Bin edges of true energy axis
+         migra : `~astropy.units.Quantity`, `~gammapy.utils.nddata.BinnedDataAxis`
+             Bin edges of migra axis
+         bias : float or `~numpy.ndarray`
+             Center of Gaussian energy dispersion, bias
+         sigma : float or `~numpy.ndarray`
+             RMS width of Gaussian energy dispersion, resolution
+         offset : `~astropy.units.Quantity`, `~gammapy.utils.nddata.BinnedDataAxis`, optional
+             Bin edges of offset
+         """
+        from scipy.special import erf
 
-        return cls(e_lo, e_hi, m_lo, m_hi, o_lo, o_hi, matrix)
+        e_true = EnergyBounds(e_true)
+        # erf does not work with Quantities
+        true = e_true.log_centers.to('TeV').value
+
+        true2d, migra2d = np.meshgrid(true, migra)
+
+        migra2d_lo = migra2d[:-1, :]
+        migra2d_hi = migra2d[1:, :]
+
+        pdf = .5 * (erf((migra2d_hi - bias) / (np.sqrt(2.) * sigma))
+                    - erf((migra2d_lo - bias) / (np.sqrt(2.) * sigma)))
+
+        pdf_array = pdf.T[:, :, np.newaxis] * np.ones(len(offset) - 1)
+
+        return cls(e_true[:-1], e_true[1:], migra[:-1], migra[1:],
+                   offset[:-1], offset[1:], pdf_array)
+
+    @classmethod
+    def from_table(cls, table):
+        """Create from `~astropy.table.Table`."""
+        e_lo = table['ETRUE_LO'].quantity.squeeze()
+        e_hi = table['ETRUE_HI'].quantity.squeeze()
+        o_lo = table['THETA_LO'].quantity.squeeze()
+        o_hi = table['THETA_HI'].quantity.squeeze()
+        m_lo = table['MIGRA_LO'].quantity.squeeze()
+        m_hi = table['MIGRA_HI'].quantity.squeeze()
+
+        matrix = table['MATRIX'].squeeze().transpose()
+        return cls(e_true_lo=e_lo, e_true_hi=e_hi,
+                   offset_lo=o_lo, offset_hi=o_hi,
+                   migra_lo=m_lo, migra_hi=m_hi, data=matrix)
+
+    @classmethod
+    def from_hdulist(cls, hdulist, hdu='edisp_2d'):
+        """Create from `~astropy.io.fits.HDUList`."""
+        hdu = hdulist[hdu]
+        table = fits_table_to_table(hdu)
+        return cls.from_table(table)
 
     @classmethod
     def read(cls, filename, hdu='edisp_2d'):
         """Read from FITS file.
-
-        See :ref:`gadf:edisp_2d`
 
         Parameters
         ----------
@@ -585,44 +663,7 @@ class EnergyDispersion2D(object):
         """
         filename = make_path(filename)
         hdulist = fits.open(str(filename))
-        hdu = hdulist[hdu]
-        return cls.from_fits(hdu)
-
-    def evaluate(self, offset=None, e_true=None, migra=None):
-        """Probability for a given offset, true energy, and migration
-
-        Parameters
-        ----------
-        e_true : `~gammapy.utils.energy.Energy`, optional
-            True energy
-        migra : `~numpy.ndarray`, optional
-            Energy migration e_reco/e_true
-        offset : `~astropy.coordinates.Angle`, optional
-            Offset
-        """
-
-        offset = self.offset if offset is None else Angle(offset)
-        e_true = self.energy if e_true is None else Energy(e_true)
-        migra = self.migra if migra is None else migra
-
-        offset = offset.to('deg')
-        e_true = e_true.to('TeV')
-
-        val = self._eval(offset=offset, e_true=e_true, migra=migra)
-
-        return val
-
-    def _eval(self, offset=None, e_true=None, migra=None):
-
-        x = np.atleast_1d(offset.value)
-        y = np.atleast_1d(migra)
-        z = np.atleast_1d(np.log10(e_true.value))
-        in_shape = (x.size, y.size, z.size)
-
-        pts = [[xx, yy, zz] for xx in x for yy in y for zz in z]
-        val_array = self._linear(pts)
-
-        return val_array.reshape(in_shape).squeeze()
+        return cls.from_hdulist(hdulist, hdu)
 
     def to_energy_dispersion(self, offset, e_true=None, e_reco=None):
         """Detector response R(Delta E_reco, Delta E_true)
@@ -642,28 +683,33 @@ class EnergyDispersion2D(object):
         Returns
         -------
         edisp : `~gammapy.irf.EnergyDispersion`
-            Energy disperion matrix
+            Energy dispersion matrix
         """
         offset = Angle(offset)
-        e_true = self.ebounds if e_true is None else EnergyBounds(e_true)
-        e_reco = self.ebounds if e_reco is None else EnergyBounds(e_reco)
+        e_true = self.e_true.bins if e_true is None else e_true
+        e_reco = self.e_true.bins if e_reco is None else e_reco
+        e_true = EnergyBounds(e_true)
+        e_reco = EnergyBounds(e_reco)
 
-        rm = []
-
+        data = []
         for energy in e_true.log_centers:
             vec = self.get_response(offset=offset, e_true=energy, e_reco=e_reco)
-            rm.append(vec)
+            data.append(vec)
 
-        rm = np.asarray(rm)
-        return EnergyDispersion(data=rm, e_true=e_true, e_reco=e_reco)
+        data = np.asarray(data)
+        e_lo, e_hi = e_true[:-1], e_true[1:]
+        ereco_lo, ereco_hi = (e_reco[:-1], e_reco[1:])
 
-    def get_response(self, offset, e_true, e_reco=None):
+        return EnergyDispersion(e_true_lo=e_lo, e_true_hi=e_hi,
+                                e_reco_lo=ereco_lo, e_reco_hi=ereco_hi,
+                                data=data)
+
+    def get_response(self, offset, e_true, e_reco=None, migra_step=5e-3):
         """Detector response R(Delta E_reco, E_true)
 
         Probability to reconstruct a given true energy in a given reconstructed
-        energy band. The `~gammapy.irf.EnergyDispersion2D` is evaluated at the
-        reco energy bin centers and the result is multiplied with the bin
-        width.
+        energy band. In each reco bin, you integrate with a riemann sum over
+        the default migra bin of your analysis.
 
         Parameters
         ----------
@@ -673,33 +719,51 @@ class EnergyDispersion2D(object):
             Reconstructed energy axis
         offset : `~astropy.coordinates.Angle`
             Offset
+        mig_step : float
+            Integration step in migration
 
         Returns
         -------
         rv : `~numpy.ndarray`
             Redistribution vector
         """
-
         e_true = Energy(e_true)
 
         # Default: e_reco nodes = migra nodes * e_true nodes
         if e_reco is None:
             e_reco = EnergyBounds.from_lower_and_upper_bounds(
-                self.migra_lo * e_true, self.migra_hi * e_true)
-            migra = self.migra
-
+                self.migra.lo * e_true, self.migra.hi * e_true)
+            migra = self.migra.nodes
         # Translate given e_reco binning to migra at bin center
         else:
             e_reco = EnergyBounds(e_reco)
             center = e_reco.log_centers
             migra = center / e_true
 
-        val = self.evaluate(offset=offset, e_true=e_true, migra=migra)
+        # migration value of e_reco bounds
+        migra_e_reco = e_reco / e_true
 
-        # Multiply by migra bin width (~Integration)
-        rv = val * (e_reco.bands / e_true)
+        # Define a vector of migration with mig_step step
+        mrec_min = self.migra.lo[0]
+        mrec_max = self.migra.hi[-1]
+        mig_array = np.arange(mrec_min, mrec_max, migra_step)
 
-        return rv.value
+        # Compute energy dispersion probability dP/dm for each element of migration array
+        vals = self.data.evaluate(offset=offset, e_true=e_true, migra=mig_array)
+
+        # Compute normalized cumulative sum to prepare integration
+        tmp = np.nan_to_num(np.cumsum(vals) / np.sum(vals))
+
+        # Determine positions (bin indices) of e_reco bounds in migration array
+        pos_mig = np.digitize(migra_e_reco, mig_array) - 1
+        # We ensure that no negative values are found
+        pos_mig = np.maximum(pos_mig, 0)
+
+        # We compute the difference between 2 successive bounds in e_reco
+        # to get integral over reco energy bin
+        integral = np.diff(tmp[pos_mig])
+
+        return integral
 
     def plot_migration(self, ax=None, offset=None, e_true=None,
                        migra=None, **kwargs):
@@ -733,11 +797,11 @@ class EnergyDispersion2D(object):
             e_true = Energy([0.1, 1, 10], 'TeV')
         else:
             e_true = np.atleast_1d(Energy(e_true))
-        migra = self.migra if migra is None else migra
+        migra = self.migra.nodes if migra is None else migra
 
         for ener in e_true:
             for off in offset:
-                disp = self.evaluate(offset=off, e_true=ener, migra=migra)
+                disp = self.data.evaluate(offset=off, e_true=ener, migra=migra)
                 label = 'offset = {0:.1f}\nenergy = {1:.1f}'.format(off, ener)
                 ax.plot(migra, disp, label=label, **kwargs)
 
@@ -747,9 +811,8 @@ class EnergyDispersion2D(object):
 
         return ax
 
-    def plot_bias(self, ax=None, offset=None, e_true=None,
-                  migra=None, **kwargs):
-        """Plot migration as a function of true energy for a given offset
+    def plot_bias(self, ax=None, offset=None, add_cbar=False, **kwargs):
+        """Plot migration as a function of true energy for a given offset.
 
         Parameters
         ----------
@@ -757,10 +820,10 @@ class EnergyDispersion2D(object):
             Axis
         offset : `~astropy.coordinates.Angle`, optional
             Offset
-        e_true : `~gammapy.utils.energy.Energy`, optional
-            True energy
-        migra : `~numpy.array`, list, optional
-            Migration nodes
+        add_cbar : bool
+            Add a colorbar to the plot.
+        kwargs : dict
+            Keyword arguments passed to `~matplotlib.pyplot.pcolormesh`.
 
         Returns
         -------
@@ -770,27 +833,32 @@ class EnergyDispersion2D(object):
         from matplotlib.colors import PowerNorm
         import matplotlib.pyplot as plt
 
-        kwargs.setdefault('cmap', 'afmhot')
+        kwargs.setdefault('cmap', 'GnBu')
         kwargs.setdefault('norm', PowerNorm(gamma=0.5))
 
         ax = plt.gca() if ax is None else ax
 
         if offset is None:
             offset = Angle([1], 'deg')
-        if e_true is None:
-            e_true = self.energy
-        if migra is None:
-            migra = self.migra
 
-        z = self.evaluate(offset=offset, e_true=e_true, migra=migra)
+        e_true = self.e_true.bins
+        migra = self.migra.bins
+
         x = e_true.value
-        y = migra
+        y = migra.value
+        z = self.data.evaluate(offset=offset, e_true=e_true, migra=migra)
 
-        ax.pcolor(x, y, z, **kwargs)
+        caxes = ax.pcolormesh(x, y, z.T, **kwargs)
+
+        if add_cbar:
+            label = 'Probability density (A.U.)'
+            cbar = ax.figure.colorbar(caxes, ax=ax, label=label)
+
         ax.semilogx()
-        ax.set_xlabel('Energy (TeV)')
+        ax.set_xlabel('Energy ({unit})'.format(unit=e_true.unit))
         ax.set_ylabel('E_Reco / E_true')
-
+        ax.set_xlim(x.min(), x.max())
+        ax.set_ylim(y.min(), y.max())
         return ax
 
     def peek(self, figsize=(15, 5)):
@@ -809,37 +877,3 @@ class EnergyDispersion2D(object):
         edisp.plot_matrix(ax=axes[2])
 
         plt.tight_layout()
-        plt.show()
-        return fig
-
-    def _prepare_linear_interpolator(self, interp_kwargs):
-        from scipy.interpolate import RegularGridInterpolator
-
-        x = self.offset
-        y = self.migra
-        z = np.log10(self.energy.value)
-        points = (x, y, z)
-        values = self.dispersion
-
-        self._linear = RegularGridInterpolator(points, values, **interp_kwargs)
-
-    def info(self):
-        """Print some basic info.
-        """
-        ss = "\nSummary EnergyDispersion2D info\n"
-        ss += "--------------------------------\n"
-        # Summarise data members
-        ss += array_stats_str(self.energy, 'energy')
-        ss += array_stats_str(self.offset, 'offset')
-        ss += array_stats_str(self.migra, 'migra')
-        ss += array_stats_str(self.dispersion, 'dispersion')
-
-        energy = Energy('1 TeV')
-        e_reco = EnergyBounds([0.8, 1.2], 'TeV')
-        offset = Angle('0.5 deg')
-        p = self.get_response(offset, energy, e_reco)[0]
-
-        ss += 'Probability to reconstruct a {} photon in the range {} at {}' \
-              ' offset: {:.2f}'.format(energy, e_reco, offset, p)
-
-        return ss

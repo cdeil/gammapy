@@ -13,15 +13,16 @@ environment:
       CONDA_DEPENDENCIES: "Cython click pyyaml scipy jinja2 click scikit-image matplotlib"
       PIP_DEPENDENCIES: "regions"
       FETCH_GAMMAPY_EXTRA: true
+      ASTROPY_USE_SYSTEM_PYTEST: 1
 
   matrix:
       - PYTHON_VERSION: "2.7"
-        ASTROPY_VERSION: "1.1"
-        NUMPY_VERSION: "1.10"
+        ASTROPY_VERSION: "stable"
+        NUMPY_VERSION: "stable"
 
       - PYTHON_VERSION: "3.5"
-        ASTROPY_VERSION: "1.1"
-        NUMPY_VERSION: "1.10"
+        ASTROPY_VERSION: "stable"
+        NUMPY_VERSION: "stable"
 
 
 platform:

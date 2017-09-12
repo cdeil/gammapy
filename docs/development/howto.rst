@@ -120,7 +120,7 @@ Functions that return more than a single value shouldn't return a list
 or dictionary of values but rather a Python Bunch result object. A Bunch
 is similar to a dict, except that it allows attribute access to the result
 values. The approach is the same as e.g. the use of `~scipy.optimize.OptimizeResult`.
-An example of how Bunches are used in gammapy is given by the `~gammapy.image.SkyImageCollection`
+An example of how Bunches are used in gammapy is given by the `~gammapy.image.SkyImageList`
 class.
 
 .. _development-python2and3:
@@ -177,7 +177,7 @@ Skip unit tests for some Astropy versions
 .. code-block:: python
 
    import astropy
-   from astropy.tests.helper import pytest
+   import pytest
 
    ASTROPY_VERSION = (astropy.version.major, astropy.version.minor)
    @pytest.mark.xfail(ASTROPY_VERSION < (0, 4), reason="Astropy API change")
@@ -251,7 +251,6 @@ These are unofficial, unmaintained copies on open codes on Github:
 
 * https://github.com/Xarthisius/yt-drone
 * https://github.com/cdeil/Fermi-ScienceTools-mirror
-* https://github.com/cdeil/kapteyn-mirror
 
 Actually at this point we welcome experimentation, so you can use cool new technologies
 to implement some functionality in Gammapy if you like, e.g.
@@ -507,6 +506,28 @@ We have changed the ``None`` option of `sklearn.utils.check_random_state` to ``'
 because we felt that this meaning for ``None`` was confusing given that `numpy.random.RandomState`
 uses a different meaning (for which we use the option ``'global-rng'``).
 
+Sphinx docs build
+-----------------
+
+Generating the HTML docs for Gammapy is straight-forward::
+
+    python setup.py build_docs
+    open docs/_build/html/index.html
+
+Generating the PDF docs is more complex.
+This should work::
+
+    python setup.py build_docs -b latex
+    cd docs/_build/latex
+    makeindex -s python.ist gammapy.idx
+    pdflatex -interaction=nonstopmode gammapy.tex
+    open gammapy.pdf
+
+You need a bunch or LaTeX stuff, specifically ``texlive-fonts-extra`` is needed.
+
+The PDF is also generated on Read the Docs and available online here:
+https://media.readthedocs.org/pdf/gammapy/latest/gammapy.pdf
+
 Documentation guidelines
 ------------------------
 
@@ -529,6 +550,7 @@ or Gammapy code a bit (either locally with your editor or online on Github or vi
 or search the Numpy or Astropy documentation guidelines mentioned above.
 If that doesn't quickly turn up something useful, please ask by putting a comment on the issue or
 pull request you're working on on Github, or send an email to the Gammapy mailing list.
+
 
 Functions or class methods that return a single object
 ++++++++++++++++++++++++++++++++++++++++++++++++++++++
@@ -609,7 +631,7 @@ One solution is to always use properties, but that can get very verbose if we ha
 so many getters and setters. I don't have a solution for this yet ... for now I'll go read
 `this`__ and meditate.
 
-.. __: http://nbviewer.ipython.org/urls/gist.github.com/ChrisBeaumont/5758381/raw/descriptor_writeup.ipynb
+.. __: https://nbviewer.ipython.org/urls/gist.github.com/ChrisBeaumont/5758381/raw/descriptor_writeup.ipynb
 
 TODO: make a decision on this and describe the issue / solution here.
 
@@ -731,26 +753,6 @@ This is a common standpoint, e.g. ``astropy.wcs`` is BSD licensed, but uses the 
 
 Note that if you distribute Gammapy together with one of the GPL dependencies,
 the whole distribution then falls under the GPL license.
-
-Gammapy plotting style
-----------------------
-
-Figures and plots in the Gammapy docs use the same consistent plotting style,
-that is defined in `gammapy.utils.mpl_style`.  The style is derived from the
-astropy plotting style applying a few minor changes. Here are two examples:
-
-* :ref:`Crab MWL SED plot <crab-mwl-sed>`
-* :ref:`Fermi 1FHL image <fermi-1fhl-image>`
-
-For the Gammapy docs the style is used by default and doesn't have to be set
-explicitly. If you would like to use the style outside the Gammapy docs, add
-the following lines to the beginning of your plotting script or notebook:
-
-.. code-block:: python
-
-	import matplotlib.pyplot as plt
-	from gammapy.utils.mpl_style import gammapy_mpl_style
-	plt.style.use(gammapy_mpl_style)
 
 Changelog
 ---------
@@ -922,10 +924,10 @@ for some classes in Gammapy (e.g. classes that inherit the ``info`` method from
 ``astropy.table.Table``.
 
 
-Validating H.E.S.S. Fits exporters
+Validating H.E.S.S. FITS exporters
 ----------------------------------
 
-The H.E.S.S. experiment has 3 independent analysis chains, which all have exporters to the :ref:`gadf:iact-irfs` format.
+The H.E.S.S. experiment has 3 independent analysis chains, which all have exporters to the :ref:`gadf:main-page` format.
 The Gammapy tests contain a mechanism to track changes in these exporters.
 
 
@@ -946,21 +948,63 @@ If you want to compare the IRF files between two different datastores (to compar
 
 .. _use-nddata:
 
-Using the NDData base class
----------------------------
+Using the NDDataArray
+---------------------
 
-Gammapy has a base class for n-dimensional data arrays,
+Gammapy has a class for generic n-dimensional data arrays,
 `~gammapy.utils.nddata.NDDataArray`. Classes that represent such an array
-should subclass this base class. The goal is to reuse code for interpolation
-and have an coherent I/O interface, mainly in `~gammapy.irf`. Below you
-find a list of  classes currently using the
-`~gammapy.utils.nddata.NDDataArray`.  If you want to add a new class using the
-`~gammapy.utils.nddata.NDDataArray` as base class, you can look at these
-examples.
+should use this class. The goal is to reuse code for interpolation
+and have an coherent I/O interface, mainly in `~gammapy.irf`.
 
-* `~gammapy.irf.EffectiveAreaTable`
-* `~gammapy.irf.EffectiveAreaTable2D`
-* `~gammapy.spectrum.CountsSpectrum`
+A usage example can be found in :gp-extra-notebooks:``nddata_demo``.
 
 Also, consult :ref:`interpolation-extrapolation` if you are not sure how to
 setup your interpolator. 
+
+
+Write a test for an IPython notebook
+------------------------------------
+
+There is a script called ``test_notebooks.py`` in the gammapy main folder. It
+exectues all notebooks listed in file ``notebook.yaml`` in
+``gammapy-extra/notebooks.yaml`` using
+`runipy <https://github.com/paulgb/runipy>`__. So if you edit an existing
+notebook or make changes to gammapy that break an existing notebook, you have
+to run ``test_notebooks.py`` until all notebooks run without raising an error.
+If you add a new notebook and want it to be under test (which of course is what
+you want) you have to add it to ``gammapy-extra/notebooks/notebooks.yaml``.
+Note that there is also the command ``make test-notebooks`` which is used for
+
+continuous integration on travis CI. It is not recommended to use this locally,
+since it overwrides your gammapy installation (see issue 727).
+
+Link to a notebook in gammapy-extra from the docs
+-------------------------------------------------
+
+From docstrings and high-level docs in Gammapy, you can use the ``gp-extra-notebook``
+Sphinx role to link to notebooks in ``gammapy-extra/notebooks`` on NBViewer, by using the filename.
+
+Example: :gp-extra-notebook:`image_analysis`
+
+Sphinx directive to generate that link::
+
+    :gp-extra-notebook:`image_analysis`
+
+
+More info on sphinx roles is `here <http://www.sphinx-doc.org/en/stable/markup/inline.html>`__
+
+Include images from gammapy-extra into the docs
+-----------------------------------------------
+
+Similar to the ``gp-extra-notebook`` role, Gammapy has a ``gp-extra-image`` directive.
+
+To include an image from ``gammapy-extra/figures/``, use the ``gp-extra-image`` directive
+instead of the usual Sphinx ``image`` directive like this:
+
+
+.. code-block:: rst
+
+    .. gp-extra-image:: detect/fermi_ts_image.png
+        :scale: 100%
+
+More info on the image directive is `here <http://www.sphinx-doc.org/en/stable/rest.html#images>`__

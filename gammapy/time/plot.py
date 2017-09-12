@@ -2,38 +2,15 @@
 from __future__ import absolute_import, division, print_function, unicode_literals
 import numpy as np
 from astropy.time import Time, TimeDelta
-from .utils import TIME_REF_FERMI
+from ..utils.time import TIME_REF_FERMI
 
 __all__ = [
-    'plot_fermi_3fgl_light_curve',
+    # 'plot_fermi_3fgl_light_curve',
 ]
 
 
-def plot_time_difference_distribution(time, ax=None):
-    """Plot event time difference distribution.
-
-    Parameters
-    ----------
-    time : `~astropy.time.Time`
-        Event times (must be sorted)
-    ax : `~matplotlib.axes.Axes` or None
-        Axes
-    Returns
-    -------
-    ax : `~matplotlib.axes.Axes`
-        Axes
-    """
-    import matplotlib.pyplot as plt
-
-    if ax is None:
-        ax = plt.gcf()
-
-    td = time[1:] - time[:-1]
-
-    # TODO: implement!
-    raise NotImplementedError
-
-
+# TODO: refactor this into `SourceCatalogFermi3FGL.light_curve.plot()
+# (but make sure the plot still looks good and copy over the test we have
 def plot_fermi_3fgl_light_curve(source_name, time_start=None, time_end=None, ax=None):
     """Plot flux as a function of time for a fermi 3FGL object.
 

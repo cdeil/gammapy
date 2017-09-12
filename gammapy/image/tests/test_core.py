@@ -1,22 +1,23 @@
 # Licensed under a 3-clause BSD style license - see LICENSE.rst
 from __future__ import absolute_import, division, print_function, unicode_literals
-from numpy import nan
 import numpy as np
 from numpy.testing import assert_allclose, assert_equal
-from astropy.extern.six import string_types
+from astropy.table import Table
 from astropy.coordinates import SkyCoord, Angle
 from astropy.io import fits
+from astropy import units as u
 from astropy.units import Quantity
-from astropy.tests.helper import pytest, assert_quantity_allclose
+from astropy.tests.helper import assert_quantity_allclose
+import pytest
 from astropy.wcs import WcsError
 from regions import PixCoord, CirclePixelRegion, CircleSkyRegion
 from ...utils.testing import requires_dependency, requires_data
-from ...data import DataStore
+from ...data import DataStore, EventList
 from ...datasets import load_poisson_stats_image
 from ..core import SkyImage
 
 
-class TestImage:
+class _TestImage:
     """A set of small test images.
 
     This class is used to group test images and reference results.
@@ -84,6 +85,7 @@ class TestImage:
                  0.39006849765871243, 0.15740361210066894, 0.05573613025356901]
             ]
         elif proj == 'AIT':
+            nan = np.nan
             return [
                 [nan, nan, nan, nan, nan, nan],
                 [nan, 0.96302079, 1.02533278, 1.06937617, 1.11576917, nan],
@@ -93,19 +95,15 @@ class TestImage:
 
 @pytest.fixture(
     scope="session",
-    params=TestImage.params,
-    ids=TestImage.params,
+    params=_TestImage.params,
+    ids=[str(x) for x in _TestImage.params],
 )
 def test_image(request):
-    return TestImage(*request.param)
+    return _TestImage(*request.param)
 
 
 @requires_data('gammapy-extra')
-class TestSkyMapPoisson:
-    """
-    Test image class.
-    """
-
+class TestSkyImagePoisson:
     def setup(self):
         f = load_poisson_stats_image(return_filenames=True)
         self.image = SkyImage.read(f)
@@ -160,8 +158,8 @@ class TestSkyMapPoisson:
         refstring = ""
         refstring += "Name: None\n"
         refstring += "Data shape: (200, 200)\n"
-        refstring += "Data type: >i2\n"
-        refstring += "Data unit: None\n"
+        refstring += "Data type: >i4\n"
+        refstring += "Data unit: \n"
         refstring += "Data mean: 1.022e+00\n"
         refstring += "WCS type: ['GLON-CAR', 'GLAT-CAR']\n"
         assert str(self.image) == refstring
@@ -180,12 +178,6 @@ class TestSkyMapPoisson:
         empty = SkyImage.empty()
         assert empty.data.shape == (200, 200)
 
-    def test_fill_float(self):
-        image = SkyImage.empty(nxpix=200, nypix=200, xref=0, yref=0, dtype='int',
-                               coordsys='CEL')
-        image.fill(42)
-        assert_equal(image.data, np.full((200, 200), 42))
-
     @requires_data('gammapy-extra')
     def test_fill_events(self):
         dirname = '$GAMMAPY_EXTRA/datasets/hess-crab4-hd-hap-prod2'
@@ -193,19 +185,19 @@ class TestSkyMapPoisson:
 
         events = data_store.obs(obs_id=23523).events
 
-        counts = SkyImage.empty(nxpix=200, nypix=200, xref=events.meta['RA_OBJ'],
-                                yref=events.meta['DEC_OBJ'], dtype='int',
-                                coordsys='CEL')
-        counts.fill(events)
+        counts = SkyImage.empty(nxpix=200, nypix=200,
+                                xref=events.table.meta['RA_OBJ'],
+                                yref=events.table.meta['DEC_OBJ'],
+                                dtype='int', coordsys='CEL')
+        counts.fill_events(events)
         assert counts.data.sum() == 1233
         assert counts.data.shape == (200, 200)
 
     @requires_dependency('reproject')
     def test_reproject(self):
         image_1 = SkyImage.empty(nxpix=200, nypix=200, xref=0, yref=0, coordsys='CEL')
-        image_2 = SkyImage.empty(nxpix=100, nypix=100, xref=0, yref=0, binsz=0.04,
-                                 coordsys='CEL')
-        image_1.fill(1)
+        image_2 = SkyImage.empty(nxpix=100, nypix=100, xref=0, yref=0, binsz=0.04, coordsys='CEL')
+        image_1.data.fill(1)
         image_1_repr = image_1.reproject(image_2)
         assert_allclose(image_1_repr.data, np.full((100, 100), 1))
 
@@ -282,7 +274,7 @@ class TestSkyMapPoisson:
         separation = image.center.separation(image_upsampled.center)
 
         # check WCS
-        assert_quantity_allclose(separation, Quantity(0, 'deg'), atol=Quantity(1E-17, 'deg'))
+        assert_quantity_allclose(separation, Quantity(0, 'deg'), atol=Quantity(1e-17, 'deg'))
 
         # check data shape
         assert image_upsampled.data.shape == (shape[0] * factor, shape[1] * factor)
@@ -304,7 +296,7 @@ class TestSkyMapPoisson:
         image_cropped = image.crop(((2, 2), (2, 2)))
 
         separation = image.center.separation(image_cropped.center)
-        assert_quantity_allclose(separation, Quantity(0, 'deg'), atol=Quantity(1E-17, 'deg'))
+        assert_quantity_allclose(separation, Quantity(0, 'deg'), atol=Quantity(1e-17, 'deg'))
 
         # check data shape
         assert image_cropped.data.shape == (5, 5)
@@ -316,8 +308,9 @@ class TestSkyImage:
         self.image = SkyImage.empty(
             nxpix=10, nypix=5, binsz=0.2,
             xref=self.center.l.deg, yref=self.center.b.deg,
-            proj='TAN', coordsys='GAL',
+            proj='TAN', coordsys='GAL', meta={'TEST': 42},
         )
+        self.image.data = np.arange(50, dtype=float).reshape((5, 10))
 
     def test_center_pix(self):
         center = self.image.center_pix
@@ -328,6 +321,25 @@ class TestSkyImage:
         center = self.image.center
         assert_allclose(center.l.deg, self.center.l.deg, atol=1e-5)
         assert_allclose(center.b.deg, self.center.b.deg, atol=1e-5)
+
+    def test_width(self):
+        width = self.image.width
+        assert_quantity_allclose(width, 2 * u.deg, rtol=1e-3)
+
+    def test_height(self):
+        height = self.image.height
+        assert_allclose(height, 1 * u.deg, rtol=1e-3)
+
+    @requires_dependency('scipy')
+    @pytest.mark.parametrize('kernel', ['gauss', 'box', 'disk'])
+    def test_smooth(self, kernel):
+        desired = self.image.data.sum()
+        smoothed = self.image.smooth(kernel, 0.2 * u.deg)
+        actual = smoothed.data.sum()
+        assert_allclose(actual, desired)
+
+    def test_meta(self):
+        assert self.image.meta['TEST'] == 42
 
 
 def test_image_pad():
@@ -402,3 +414,53 @@ def test_fits_header_comment_io(tmpdir):
     filename = '$GAMMAPY_EXTRA/test_datasets/unbundled/fermi/gll_iem_v02_cutout.fits'
     image = SkyImage.read(filename)
     image.write(tmpdir / 'temp.fits')
+
+
+def test_image_fill_events():
+    """A simple test case that can by checked by hand"""
+
+    image = SkyImage.empty(
+        nxpix=2, nypix=1, binsz=10,
+        xref=0, yref=0, proj='CAR',
+    )
+
+    # GLON pixel edges: (+10, 0, -10)
+    # GLAT pixel edges: (-5, +5)
+
+    EPS = 0.1
+    data = [
+        (5, 5, 1),  # in image[0, 0]
+        (0, 0 + EPS, 2),  # in image[1, 0]
+        (5, -5 + EPS, 3),  # in image[0, 0]
+        (5, 5 + EPS, 99),  # outside image
+        (10 + EPS, 0, 99),  # outside image
+    ]
+    lon, lat, weights = np.array(data).T
+    coord = SkyCoord(lon, lat, unit='deg', frame='galactic').icrs
+    table = Table()
+    table['RA'] = coord.ra.deg
+    table['DEC'] = coord.dec.deg
+    table['WEIGHT'] = weights
+    events = EventList(table)
+
+    image.fill_events(events, weights='WEIGHT')
+
+    assert image.data[0, 0] == 1 + 3
+    assert image.data[0, 1] == 2
+
+
+@requires_dependency('scipy')
+def test_distance_image():
+    mask = SkyImage.empty(nxpix=3, nypix=2)
+    distance = mask.distance_image.data
+    assert_allclose(distance, -1e10)
+
+    mask = SkyImage.empty(nxpix=3, nypix=2, fill=1.)
+    distance = mask.distance_image.data
+    assert_allclose(distance, 1e10)
+
+    data = np.array([[0., 0., 1.], [1., 1., 1.]])
+    mask = SkyImage(data=data)
+    distance = mask.distance_image.data
+    expected = [[-1, -1, 1], [1, 1, 1.41421356]]
+    assert_allclose(distance, expected)

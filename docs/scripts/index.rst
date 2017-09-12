@@ -1,3 +1,5 @@
+.. include:: ../references.txt
+
 .. _scripts:
 
 ***************************************
@@ -9,8 +11,7 @@ Command line tools  (`gammapy.scripts`)
 Introduction
 ============
 
-Gammapy contains a bunch of command line tools,
-and we've started to add `Flask`_ web apps for cases where a GUI makes sense.
+Gammapy contains a bunch of command line tools to execute common tasks.
 
 Note that these are all still very much work in progress, we haven't
 settled on a very good scheme to organise the functionality, do
@@ -37,7 +38,6 @@ Utilities
 Data
 ----
 
-- ``gammapy-data-browse`` (web GUI tool) calls `gammapy.scripts.data_browser`
 - ``gammapy-data-manage`` calls `gammapy.scripts.data_manage`
 - ``gammapy-data-select`` calls `gammapy.scripts.data_select`
 - ``gammapy-data-show`` calls `gammapy.scripts.data_show`
@@ -47,17 +47,12 @@ Spectrum
 
 - ``gammapy-spectrum`` calls `gammapy.spectrum.spectrum_analysis`
 - ``gammapy-spectrum-pipe`` runs `gammapy.scripts.SpectrumPipe`
-- ``gammapy-spectrum-regions`` calls `gammapy.scripts.spectrum_regions`
 
 Image
 -----
 
 - ``gammapy-image-bin`` calls `gammapy.scripts.image_bin`
-- ``gammapy-image-coordinates`` calls `gammapy.scripts.image_coordinates`
-- ``gammapy-image-cwt`` calls `gammapy.scripts.image_cwt`
-- ``gammapy-image-derived`` calls `gammapy.scripts.image_derived`
 - ``gammapy-image-fit`` calls `gammapy.scripts.image_fit`
-- ``gammapy-image-lookup`` calls `gammapy.scripts.image_lookup`
 - ``gammapy-image-model`` calls `gammapy.scripts.image_model`
 - ``gammapy-image-model-sherpa`` calls `gammapy.scripts.image_model_sherpa`
 - ``gammapy-image-pipe`` uses `gammapy.scripts.ImageAnalysis`
@@ -76,12 +71,6 @@ Detect
 
 - ``gammapy-detect`` calls `gammapy.scripts.detect`
 - ``gammapy-detect-iterative`` calls `gammapy.scripts.detect_iterative`
-
-Catalog
--------
-
-- ``gammapy-catalog-browse`` (web GUI tool) calls `gammapy.scripts.catalog_browser` (TODO: list in the API docs)
-- ``gammapy-catalog-query`` calls `gammapy.scripts.catalog_query`
 
 
 Technical background
@@ -122,6 +111,4 @@ Reference/API
 
 .. automodapi:: gammapy.scripts
     :no-inheritance-diagram:
-
-
-.. _Flask: http://flask.pocoo.org/
+    :include-all-objects:

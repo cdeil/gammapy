@@ -1,18 +1,19 @@
-"""Example how to make an acceptance curve and background model image.
-"""
+# Licensed under a 3-clause BSD style license - see LICENSE.rst
+from __future__ import absolute_import, division, print_function, unicode_literals
 from astropy.coordinates import SkyCoord, Angle
 from numpy.testing import assert_allclose
-from gammapy.utils.energy import Energy
-from gammapy.data import DataStore
-from gammapy.image import SkyImage, SkyMask
-from gammapy.background import OffDataBackgroundMaker
-from gammapy.scripts import MosaicImage
 from ...utils.testing import requires_data, requires_dependency
+from ...utils.energy import Energy
+from ...data import DataStore
+from ...image import SkyImage
+from ...background import OffDataBackgroundMaker
+from ...scripts import StackedObsImageMaker
 
 
 @requires_dependency('reproject')
 @requires_data('gammapy-extra')
 def test_image_pipe(tmpdir):
+    """Example how to make an acceptance curve and background model image."""
     tmpdir = str(tmpdir)
     from subprocess import call
     outdir = tmpdir
@@ -45,27 +46,33 @@ def test_image_pipe(tmpdir):
     fn = outdir + '/hdu-index.fits.gz'
     hdu_index_table.write(fn, overwrite=True)
 
-    tmpdir = str(tmpdir)
     center = SkyCoord(83.63, 22.01, unit='deg').galactic
     energy_band = Energy([1, 10], 'TeV')
     offset_band = Angle([0, 2.49], 'deg')
     data_store = DataStore.from_dir(tmpdir)
 
-    # TODO: fix `binarize` implementation
-    # exclusion_mask = exclusion_mask.binarize()
-    image = SkyImage.empty(nxpix=250, nypix=250, binsz=0.02, xref=center.l.deg,
-                           yref=center.b.deg, proj='TAN', coordsys='GAL')
+    ref_image = SkyImage.empty(nxpix=250, nypix=250, binsz=0.02, xref=center.l.deg,
+                               yref=center.b.deg, proj='TAN', coordsys='GAL')
 
-    refheader = image.to_image_hdu().header
-    exclusion_mask = SkyMask.read('$GAMMAPY_EXTRA/datasets/exclusion_masks/tevcat_exclusion.fits')
-    exclusion_mask = exclusion_mask.reproject(reference=refheader)
+    exclusion_mask = SkyImage.read('$GAMMAPY_EXTRA/datasets/exclusion_masks/tevcat_exclusion.fits')
+    exclusion_mask = exclusion_mask.reproject(reference=ref_image)
+
+    # TODO: fix this:
     # Pb with the load psftable for one of the run that is not implemented yet...
     data_store.hdu_table.remove_row(14)
-    mosaic = MosaicImage(image, energy_band=energy_band, offset_band=offset_band, data_store=data_store,
-                         obs_table=data_store.obs_table, exclusion_mask=exclusion_mask)
-    mosaic.make_images(make_background_image=True, for_integral_flux=True, radius=10.)
-    assert_allclose(mosaic.maps['counts'].data.sum(), 2334.0, atol=3)
-    assert_allclose(mosaic.maps['bkg'].data.sum(), 1987.1513636663785, atol=3)
-    assert_allclose(mosaic.maps['exposure'].data.sum(), 54190569251987.68, atol=3)
-    assert_allclose(mosaic.maps['significance'].lookup(center), 33.707901541600634, atol=3)
-    assert_allclose(mosaic.maps['excess'].data.sum(), 346.8486363336217, atol=3)
+
+    image_maker = StackedObsImageMaker(
+        empty_image=ref_image, energy_band=energy_band, offset_band=offset_band, data_store=data_store,
+        obs_table=data_store.obs_table, exclusion_mask=exclusion_mask,
+    )
+    image_maker.make_images(make_background_image=True, for_integral_flux=True, radius=10.)
+    images = image_maker.images
+
+    assert_allclose(images['counts'].data.sum(), 2334.0, atol=3)
+    assert_allclose(images['bkg'].data.sum(), 1987.1513636663785, atol=3)
+    assert_allclose(images['exposure'].data.sum(), 54190569251987.68, atol=3)
+    assert_allclose(images['significance'].lookup(center), 33.707901541600634, atol=3)
+    assert_allclose(images['excess'].data.sum(), 346.8486363336217, atol=3)
+    assert_allclose(image_maker.table_bkg_scale[0]["bkg_scale"], 0.7502867380744898, rtol=0.03)
+    assert_allclose(image_maker.table_bkg_scale[1]["bkg_scale"], 0.7402389407935327, rtol=0.03)
+    assert_allclose(image_maker.table_bkg_scale["N_counts"][0], 525.0583940319832, rtol=0.03)

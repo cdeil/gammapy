@@ -1,27 +1,22 @@
 """Plot Fermi PSF."""
 import matplotlib.pyplot as plt
-from astropy.coordinates import Angle
-from astropy.units import Quantity
-from astropy.visualization import LogStretch
-from astropy.visualization.mpl_normalize import ImageNormalize
+from astropy import units as u
 from gammapy.datasets import FermiGalacticCenter
 from gammapy.irf import EnergyDependentTablePSF
+from gammapy.image import SkyImage
 
 filename = FermiGalacticCenter.filenames()['psf']
 fermi_psf = EnergyDependentTablePSF.read(filename)
 
-plt.figure(figsize=(6, 6))
+fig = plt.figure(figsize=(6, 5))
 
-energies = Quantity([1], 'GeV')
-for energy in energies:
-    psf = fermi_psf.table_psf_at_energy(energy=energy)
-    psf.normalize()
-    kernel = psf.kernel(pixel_size=Angle(0.1, 'deg'))
-    norm = ImageNormalize(vmin=0., vmax=kernel.max(), stretch=LogStretch())
-    plt.imshow(kernel.value, norm=norm)
-    # psf.plot_psf_vs_theta()
+# Compute a PSF kernel image
+# TODO: change this example after introducing PSF kernel class
+# (using SkyImage this way for kernels is weird)
+psf_image = SkyImage.empty()
+energy = 1 * u.GeV
+psf = fermi_psf.table_psf_at_energy(energy=energy)
+psf_image.data = psf.kernel(psf_image).value
+psf_image.plot(fig=fig, add_cbar=True)
 
-# plt.xlim(1e-2, 10)
-# plt.gca().set_xscale('linear')
-# plt.gca().set_yscale('linear')
 plt.show()

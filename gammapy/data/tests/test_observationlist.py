@@ -18,16 +18,16 @@ def test_make_psftable():
     energy = EnergyBounds.equal_log_spacing(1, 10, 100, "TeV")
     energy_band = Energy([energy[0].value, energy[-1].value], energy.unit)
 
-    psf1 = obs1.make_psf(position=position, energy=energy, theta=None)
-    psf2 = obs2.make_psf(position=position, energy=energy, theta=None)
+    psf1 = obs1.make_psf(position=position, energy=energy, rad=None)
+    psf2 = obs2.make_psf(position=position, energy=energy, rad=None)
     psf1_int = psf1.table_psf_in_energy_band(energy_band, spectral_index=2.3)
     psf2_int = psf2.table_psf_in_energy_band(energy_band, spectral_index=2.3)
     obslist = ObservationList([obs1, obs2])
-    psf_tot = obslist.make_psf(position=position, energy=energy)
+    psf_tot = obslist.make_mean_psf(position=position, energy=energy)
     psf_tot_int = psf_tot.table_psf_in_energy_band(energy_band, spectral_index=2.3)
 
     # Check that the mean PSF is consistent with the individual PSFs
     # (in this case the R68 of the mean PSF is in between the R68 of the individual PSFs)
-    assert_quantity_allclose(psf1_int.containment_radius(0.68), Angle(0.06012802199573515, 'deg'))
-    assert_quantity_allclose(psf2_int.containment_radius(0.68), Angle(0.05637627703540551, 'deg'))
-    assert_quantity_allclose(psf_tot_int.containment_radius(0.68), Angle(0.05818540290833362, 'deg'))
+    assert_quantity_allclose(psf1_int.containment_radius(0.68), Angle(0.1050259592154517, 'deg'))
+    assert_quantity_allclose(psf2_int.containment_radius(0.68), Angle(0.09173224724288895, 'deg'))
+    assert_quantity_allclose(psf_tot_int.containment_radius(0.68), Angle(0.09838901174312292, 'deg'))

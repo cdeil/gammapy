@@ -75,10 +75,7 @@ Software references:
 Glossary
 --------
 
-.. [CSV] comma-separated values; see also :ref:`CSV_files`.
 .. [MET] mission elapsed time; see also :ref:`MET_definition` in :ref:`time_handling`.
-.. [RST] restructured text; the markup format used for documentation and docstrings.
-         See `here <http://en.wikipedia.org/wiki/ReStructuredText>`__ and `here <http://sphinx-doc.org/rest.html>`__.
 
 Other related packages
 ----------------------
@@ -112,7 +109,6 @@ Some other projects:
 * `act-analysis`_ --- Python scripts and Makefiles for some common gamma-ray data analysis tasks by Karl Kosack
 * `VHEObserverTools`_ --- tools to predict detectability at VHE by Jeremy Perkins
 * `photon_simulator`_ --- Python code to simulate X-ray observations
-* `pytevcat`_ --- A ROOT Python GUI interface for TeVCat
 * `pycrflux`_ --- Python module to plot cosmic-ray flux
 
 Other useful packages

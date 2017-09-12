@@ -24,24 +24,33 @@ addons:
 
 env:
     global:
-        - NUMPY_VERSION=1.10
-        - ASTROPY_VERSION=1.1
-        - LIBGFORTRAN_VERSION=1.0
-        - CONDA_DEPENDENCIES='Cython click scipy h5py matplotlib pyyaml scikit-image scikit-learn pandas naima photutils wcsaxes sherpa libgfortran=$LIBGFORTRAN_VERSION'
-        - CONDA_DEPENDENCIES_OSX='Cython click scipy h5py matplotlib pyyaml scikit-image scikit-learn pandas naima photutils wcsaxes sherpa'
-        - CONDA_DEPENDENCIES_WO_SHERPA='Cython click scipy h5py matplotlib pyyaml scikit-image scikit-learn pandas naima photutils wcsaxes'
-        - CONDA_DOCS_DEPENDENCIES='Cython click scipy h5py matplotlib pyyaml scikit-image scikit-learn pandas naima photutils wcsaxes pygments aplpy sherpa libgfortran=$LIBGFORTRAN_VERSION'
-        - CONDA_DOCS_DEPENDENCIES_WO_SHERPA='Cython click scipy h5py matplotlib pyyaml scikit-image scikit-learn pandas naima photutils wcsaxes pygments aplpy'
-        - CONDA_DEPENDENCIES_NOTEBOOKS='Cython click scipy h5py matplotlib pyyaml scikit-image scikit-learn pandas naima photutils wcsaxes sherpa libgfortran=$LIBGFORTRAN_VERSION runipy'
-        - PIP_DEPENDENCIES='regions uncertainties reproject'
-        - CONDA_CHANNELS='astropy sherpa'
+        - NUMPY_VERSION=stable
+        - ASTROPY_VERSION=stable
+
+        - CONDA_DEPENDENCIES='Cython click scipy healpy h5py matplotlib pyyaml scikit-image scikit-learn pandas naima photutils sherpa libgfortran regions reproject'
+        - CONDA_DEPENDENCIES_OSX='Cython click scipy healpy h5py matplotlib pyyaml scikit-image scikit-learn pandas naima photutils sherpa regions reproject'
+        - CONDA_DEPENDENCIES_WO_SHERPA='Cython click scipy healpy h5py matplotlib pyyaml scikit-image scikit-learn pandas naima photutils regions reproject'
+        - CONDA_DOCS_DEPENDENCIES='Cython click scipy healpy h5py matplotlib pyyaml scikit-image scikit-learn pandas naima photutils pygments aplpy sherpa libgfortran regions reproject'
+        - CONDA_DOCS_DEPENDENCIES_WO_SHERPA='Cython click scipy healpy h5py matplotlib pyyaml scikit-image scikit-learn pandas naima photutils pygments aplpy regions reproject'
+        - CONDA_DEPENDENCIES_NOTEBOOKS='Cython click scipy healpy h5py matplotlib pyyaml scikit-image scikit-learn pandas naima photutils aplpy sherpa libgfortran runipy regions reproject'
+        - CONDA_DEPENDENCIES_NOTEBOOKS_WO_SHERPA='Cython click scipy healpy h5py matplotlib pyyaml scikit-image scikit-learn pandas naima photutils aplpy libgfortran runipy regions reproject'
+
+        - PIP_DEPENDENCIES='uncertainties'
+
+        - CONDA_CHANNELS='conda-forge sherpa'
+
         - FETCH_GAMMAPY_EXTRA=true
+        - FETCH_GAMMA_CAT=true
+        - PACKAGING_TEST=false
+
         - MAIN_CMD='python setup.py'
 
+        - ASTROPY_USE_SYSTEM_PYTEST=1
+
     matrix:
-        - PYTHON_VERSION=2.7 SETUP_CMD='egg_info'
-        - PYTHON_VERSION=3.4 SETUP_CMD='egg_info'
+        - PYTHON_VERSION=3.6 SETUP_CMD='egg_info'
         - PYTHON_VERSION=3.5 SETUP_CMD='egg_info'
+        - PYTHON_VERSION=2.7 SETUP_CMD='egg_info'
 
 matrix:
 
@@ -50,48 +59,52 @@ matrix:
 
     include:
 
-        # Try MacOS X
+        # MacOS X tests
         - os: osx
           env: PYTHON_VERSION=2.7 SETUP_CMD='test'
                CONDA_DEPENDENCIES=$CONDA_DEPENDENCIES_OSX
 
         - os: osx
           env: PYTHON_VERSION=3.5 SETUP_CMD='test'
-               CONDA_DEPENDENCIES=$CONDA_DEPENDENCIES_WO_SHERPA
+               CONDA_DEPENDENCIES=$CONDA_DEPENDENCIES_OSX
 
-        # Temporarily disabled because of this issue:
-        # https://travis-ci.org/gammapy/gammapy/jobs/115820975
-        # https://github.com/gammapy/gammapy/pull/483
-        # Test the dev version of Sherpa, this may take a longer time
-        #- os: linux
-        #  env: PYTHON_VERSION=2.7 SETUP_CMD='test -V'
-        #       CONDA_DEPENDENCIES=$CONDA_DEPENDENCIES_WO_SHERPA DEBUG=True
-        #       PIP_DEPENDENCIES='uncertainties reproject git+http://github.com/sherpa/sherpa.git#egg=sherpa'
-
-        # Run tests
-        # Coverage is measured on Python 2 (where Sherpa is available)
+        # The main build that's used for coverage measurement
         - os: linux
-          env: PYTHON_VERSION=2.7 SETUP_CMD='test -V --coverage'
+          env: PYTHON_VERSION=3.6 SETUP_CMD='test -V --coverage'
 
-        - os: linux
-          env: PYTHON_VERSION=3.4 SETUP_CMD='test -V'
-               CONDA_DEPENDENCIES=$CONDA_DEPENDENCIES_WO_SHERPA
+        # Run tests without optional dependencies
         - os: linux
           env: PYTHON_VERSION=3.5 SETUP_CMD='test -V'
-               CONDA_DEPENDENCIES=$CONDA_DEPENDENCIES_WO_SHERPA
+               CONDA_DEPENDENCIES='Cython click regions'
+               PIP_DEPENDENCIES=''
+
+        # Run tests without GAMMAPY_EXTRA available
+        - os: linux
+          env: FETCH_GAMMAPY_EXTRA=false PYTHON_VERSION=3.6 SETUP_CMD='test -V'
+               CONDA_DEPENDENCIES=$CONDA_DEPENDENCIES
 
         # Build docs
         - os: linux
           env: PYTHON_VERSION=2.7 SETUP_CMD='build_docs -w'
                CONDA_DEPENDENCIES=$CONDA_DOCS_DEPENDENCIES
         - os: linux
-          env: PYTHON_VERSION=3.5 SETUP_CMD='build_docs -w'
-               CONDA_DEPENDENCIES=$CONDA_DOCS_DEPENDENCIES_WO_SHERPA
+          env: PYTHON_VERSION=3.6 SETUP_CMD='build_docs -w'
+               CONDA_DEPENDENCIES=$CONDA_DOCS_DEPENDENCIES
 
-        # Run tests without GAMMAPY_EXTRA available
+        # Test conda build (which runs a bunch of useful tests after building the package)
+        # See https://conda.io/docs/bdist_conda.html
         - os: linux
-          env: FETCH_GAMMAPY_EXTRA=false PYTHON_VERSION=3.5 SETUP_CMD='test -V'
-               CONDA_DEPENDENCIES=$CONDA_DEPENDENCIES_WO_SHERPA
+          env: PYTHON_VERSION=3.6 MAIN_CMD='make' SETUP_CMD='conda'
+               PACKAGING_TEST=true
+
+        # Older Python versions
+        - os: linux
+          env: PYTHON_VERSION=3.5 SETUP_CMD='test -V'
+
+        - os: linux
+          env: PYTHON_VERSION=2.7 SETUP_CMD='test -V'
+
+
         # Test with Astropy dev and LTS versions
 #        - os: linux
 #          env: PYTHON_VERSION=2.7 ASTROPY_VERSION=lts SETUP_CMD='test -V'
@@ -100,69 +113,72 @@ matrix:
 #               CONDA_DEPENDENCIES=$CONDA_DEPENDENCIES_WO_SHERPA
         - os: linux
           env: PYTHON_VERSION=2.7 ASTROPY_VERSION=dev SETUP_CMD='test -V'
+
         - os: linux
           env: PYTHON_VERSION=3.5 ASTROPY_VERSION=dev SETUP_CMD='test -V'
-               CONDA_DEPENDENCIES=$CONDA_DEPENDENCIES_WO_SHERPA
+               CONDA_DEPENDENCIES=$CONDA_DEPENDENCIES
 
-        # Test with with optional dependencies disabled
-        - os: linux
-          env: PYTHON_VERSION=2.7 SETUP_CMD='test -V'
-               CONDA_DEPENDENCIES='Cython click'
-               PIP_DEPENDENCIES='regions'
-        - os: linux
-          env: PYTHON_VERSION=3.5 SETUP_CMD='test -V'
-               CONDA_DEPENDENCIES='Cython click'
-               PIP_DEPENDENCIES='regions'
+        # Temporarily disabled because of this issue:
+        # https://travis-ci.org/gammapy/gammapy/jobs/115820975
+        # https://github.com/gammapy/gammapy/pull/483
+        # Test the dev version of Sherpa, this may take a longer time
+        #- os: linux
+        #  env: PYTHON_VERSION=2.7 SETUP_CMD='test -V'
+        #       CONDA_DEPENDENCIES=$CONDA_DEPENDENCIES_WO_SHERPA DEBUG=True
+        #       PIP_DEPENDENCIES='uncertainties git+http://github.com/sherpa/sherpa.git#egg=sherpa'
 
-        # Test with other numpy versions. Not all of the packages are
-        # available with these on conda, thus moving some of them to pip
-        # install. Latest astropy stable (1.1) is also not available for
-        # older numpies, but using lts version should be good enough for
-        # these tests (so we can avoid building it from source).
+
+        # Test with other numpy versions
         - os: linux
-          env: PYTHON_VERSION=3.5 NUMPY_VERSION=dev SETUP_CMD='test -V'
+          env: PYTHON_VERSION=3.6 NUMPY_VERSION=dev SETUP_CMD='test -V'
                CONDA_DEPENDENCIES=$CONDA_DEPENDENCIES_WO_SHERPA
         - os: linux
           env: PYTHON_VERSION=2.7 NUMPY_VERSION=prerelease SETUP_CMD='test -V'
-
-#        - os: linux
-#          env: PYTHON_VERSION=2.7 NUMPY_VERSION=1.9 SETUP_CMD='test -V'
-#               ASTROPY_VERSION=lts
-#        - os: linux
-#          env: PYTHON_VERSION=2.7 NUMPY_VERSION=1.8 SETUP_CMD='test -V'
-#               ASTROPY_VERSION=lts
-#               CONDA_CHANNELS='astropy-ci-extras astropy'
-#               CONDA_DEPENDENCIES='Cython click matplotlib'
-#               PIP_DEPENDENCIES=''
+        - os: linux
+          env: PYTHON_VERSION=3.6 NUMPY_VERSION=1.10 SETUP_CMD='test -V'
 
         # Test IPython notebooks
-        #- os: linux
-        #  env: PYTHON_VERSION=3.4 MAIN_CMD='make' SETUP_CMD='test-notebooks'
-        #       CONDA_DEPENDENCIES=$CONDA_DEPENDENCIES_NOTEBOOKS
+        - os: linux
+          env: PYTHON_VERSION=3.5 MAIN_CMD='make' SETUP_CMD='test-notebooks'
+               CONDA_DEPENDENCIES=$CONDA_DEPENDENCIES_NOTEBOOKS
 
-        #- os: linux
-        #  env: PYTHON_VERSION=2.7 MAIN_CMD='make' SETUP_CMD='test-notebooks'
-        #       CONDA_DEPENDENCIES=$CONDA_DEPENDENCIES_NOTEBOOKS
-    # You can move builds that temporarily fail because of some non-Gammapy
-    # issue here
+        - os: linux
+          env: PYTHON_VERSION=2.7 MAIN_CMD='make' SETUP_CMD='test-notebooks'
+               CONDA_DEPENDENCIES=$CONDA_DEPENDENCIES_NOTEBOOKS
+
+    # You can move builds that temporarily fail because of some non-Gammapy here.
     # Please add a link to a GH issue that tracks the upstream issue.
-    allow_failures:
-        # see https://github.com/gammapy/gammapy/issues/439
-        - os: linux
-          env: PYTHON_VERSION=3.5 NUMPY_VERSION=dev SETUP_CMD='test -V'
-               CONDA_DEPENDENCIES=$CONDA_DEPENDENCIES_WO_SHERPA
-        # this halts at the moment and thus allowing it to fail, to be able to go
-        # ahead with the release
-        - os: linux
-          env: PYTHON_VERSION=2.7 NUMPY_VERSION=prerelease SETUP_CMD='test -V'
+    # copy the part from the `include` section above here.
+#    allow_failures:
+#        # See https://github.com/gammapy/gammapy/pull/899#issuecomment-281001655
+#        - os: linux
+#          env: PYTHON_VERSION=3.4 SETUP_CMD='test -V'
+#               CONDA_DEPENDENCIES=$CONDA_DEPENDENCIES_WO_SHERPA
+
 
 install:
     - git clone git://github.com/astropy/ci-helpers.git
-    - source ci-helpers/travis/setup_conda_$TRAVIS_OS_NAME.sh
+    - source ci-helpers/travis/setup_conda.sh
 
     - if $FETCH_GAMMAPY_EXTRA; then
           git clone https://github.com/gammapy/gammapy-extra.git $HOME/gammapy-extra;
           export GAMMAPY_EXTRA=${HOME}/gammapy-extra;
+      fi
+
+    - if $FETCH_GAMMA_CAT; then
+          git clone https://github.com/gammapy/gamma-cat.git $HOME/gamma-cat;
+          export GAMMA_CAT=${HOME}/gamma-cat;
+      fi
+
+    # From https://conda.io/docs/bdist_conda.html
+    # bdist_conda must be installed into a root conda environment,
+    # as it imports conda and conda_build. It is included as part of the conda build package.
+    - if $PACKAGING_TEST; then
+          conda install -n root conda-build astropy Cython click regions;
+          conda info;
+          conda --version;
+          conda build --version;
+          source activate root;
       fi
 
     # This is needed to make matplotlib plot testing work

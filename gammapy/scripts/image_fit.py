@@ -2,14 +2,15 @@
 from __future__ import absolute_import, division, print_function, unicode_literals
 import logging
 from ..utils.scripts import get_parser, set_up_logging_from_args
+from ..irf._utils_old import read_json, write_all
 
-__all__ = ['image_fit']
+__all__ = ['run_image_fit_sherpa']
 
 log = logging.getLogger(__name__)
 
 
 def image_fit_main(args=None):
-    parser = get_parser(image_fit)
+    parser = get_parser(run_image_fit_sherpa)
     parser.add_argument('--counts', type=str, default='counts.fits',
                         help='Counts FITS file name')
     parser.add_argument('--exposure', type=str, default='exposure.fits',
@@ -30,23 +31,21 @@ def image_fit_main(args=None):
                         help='Output JSON file with fit results')
     args = parser.parse_args(args)
     set_up_logging_from_args(args)
-    image_fit(**vars(args))
+    run_image_fit_sherpa(**vars(args))
 
 
-def image_fit(counts,
-              exposure,
-              background,
-              psf,
-              sources,
-              roi,
-              outfile):
+def run_image_fit_sherpa(counts,
+                         exposure,
+                         background,
+                         psf,
+                         sources,
+                         roi,
+                         outfile):
     """Fit the morphology of a number of sources.
 
     Uses initial parameters from a JSON file (for now only Gaussians).
     """
-
     import sherpa.astro.ui
-    from ..morphology.utils import read_json, write_all
     from ..irf import SherpaMultiGaussPSF
 
     # ---------------------------------------------------------
@@ -55,28 +54,28 @@ def image_fit(counts,
     log.info('Clearing the sherpa session')
     sherpa.astro.ui.clean()
 
-    log.info('Reading counts: {0}'.format(counts))
+    log.info('Reading counts: {}'.format(counts))
     sherpa.astro.ui.load_image(counts)
 
-    log.info('Reading exposure: {0}'.format(exposure))
+    log.info('Reading exposure: {}'.format(exposure))
     sherpa.astro.ui.load_table_model('exposure', exposure)
 
-    log.info('Reading background: {0}'.format(background))
+    log.info('Reading background: {}'.format(background))
     sherpa.astro.ui.load_table_model('background', background)
 
     if psf:
-        log.info('Reading PSF: {0}'.format(psf))
+        log.info('Reading PSF: {}'.format(psf))
         SherpaMultiGaussPSF(psf).set()
     else:
         log.warning("No PSF convolution.")
 
     if roi:
-        log.info('Reading ROI: {0}'.format(roi))
+        log.info('Reading ROI: {}'.format(roi))
         sherpa.astro.ui.notice2d(roi)
     else:
         log.info('No ROI selected.')
 
-    log.info('Reading sources: {0}'.format(sources))
+    log.info('Reading sources: {}'.format(sources))
     read_json(sources, sherpa.astro.ui.set_source)
 
     # ---------------------------------------------------------
@@ -92,7 +91,6 @@ def image_fit(counts,
         full_model = 'background + 1e-12 * exposure * {}'.format(name)
         sherpa.astro.ui.set_full_model(full_model)
         sherpa.astro.ui.freeze('background', 'exposure')
-
 
     # ---------------------------------------------------------
     # Set up the fit

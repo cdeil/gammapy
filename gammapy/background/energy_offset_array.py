@@ -6,8 +6,7 @@ from astropy.units import Quantity
 from astropy.table import Table
 from ..utils.energy import EnergyBounds, Energy
 from ..utils.scripts import make_path
-from .cube import _make_bin_edges_array
-from .cube import Cube
+from .fov_cube import _make_bin_edges_array, FOVCube
 
 __all__ = [
     'EnergyOffsetArray',
@@ -27,15 +26,21 @@ class EnergyOffsetArray(object):
         Offset vector (1D)
     data : `~numpy.ndarray`, optional
         Data array (2D)
+    data_err : `~numpy.ndarray`, optional
+        Data array (2D) containing the errors on the data
     """
 
-    def __init__(self, energy, offset, data=None, data_units=""):
+    def __init__(self, energy, offset, data=None, data_units="", data_err=None):
         self.energy = EnergyBounds(energy)
         self.offset = Angle(offset)
         if data is None:
             self.data = Quantity(np.zeros((len(energy) - 1, len(offset) - 1)), data_units)
         else:
             self.data = Quantity(data, data_units)
+        if data_err is None:
+            self.data_err = None
+        else:
+            self.data_err = Quantity(data_err, data_units)
 
     def fill_events(self, event_lists):
         """Fill events histogram.
@@ -50,17 +55,18 @@ class EnergyOffsetArray(object):
         for event_list in event_lists:
             counts = self._fill_one_event_list(event_list)
             self.data += Quantity(counts, unit=self.data.unit)
+        self.data_err = np.sqrt(self.data)
 
     def _fill_one_event_list(self, events):
-        """Histogram the counts of an EventList object in 2D (energy,offset)
+        """Histogram the counts of an EventList object in 2D (energy,offset).
 
         Parameters
         ----------
         events :`~gammapy.data.EventList`
            Event list
         """
-        offset = events.offset
-        ev_energy = events.energy
+        offset = events.offset.to(self.offset.unit).value
+        ev_energy = events.energy.to(self.energy.unit).value
 
         sample = np.vstack([ev_energy, offset]).T
         bins = [self.energy.value, self.offset.value]
@@ -68,44 +74,26 @@ class EnergyOffsetArray(object):
 
         return hist
 
-    def plot_image(self, ax=None, offset=None, energy=None, **kwargs):
+    def plot(self, ax=None, **kwargs):
         """Plot Energy_offset Array image (x=offset, y=energy).
-
-        TODO: Currently theta axis is not shown correctly if theta scale is not linear (like square root).
-        Can be fixed by creating a matplotlib square root scale r using contourf or placing tick manually
-
         """
         import matplotlib.pyplot as plt
-
-        kwargs.setdefault('cmap', 'afmhot')
-        kwargs.setdefault('origin', 'bottom')
-        kwargs.setdefault('interpolation', 'nearest')
-
         ax = plt.gca() if ax is None else ax
 
-        if offset is None:
-            offset = self.offset
-
-        if energy is None:
-            energy = self.energy
-
-        extent = [
-            offset.value.min(), offset.value.max(),
-            energy.value.min(), energy.value.max(),
-        ]
-        ax.imshow(self.data.value, extent=extent, **kwargs)
+        offset, energy = self.offset, self.energy.log_centers
+        x, y, z = offset.value, energy.value, self.data.value
+        caxes = ax.pcolormesh(x, y, z, **kwargs)
+        unit = self.data.unit
+        cbar = ax.figure.colorbar(caxes, ax=ax, label='Value ({})'.format(unit))
         ax.semilogy()
-        ax.set_xlabel('Offset ({0})'.format(offset.unit))
-        ax.set_ylabel('Energy ({0})'.format(energy.unit))
-        ax.set_title('Energy_offset Array')
-        ax.legend()
-        image = ax.imshow(self.data.value, extent=extent, **kwargs)
-        # plt.colorbar(image)
-        return ax
+        ax.set_xlabel('Offset ({})'.format(offset.unit))
+        ax.set_ylabel('Energy ({})'.format(energy.unit))
+
+        return ax, cbar
 
     @classmethod
     def read(cls, filename, hdu='bkg_2d', data_name="data"):
-        """Create `EnergyOffsetArray` from  FITS file.
+        """Read from  FITS file.
 
         Parameters
         ----------
@@ -117,13 +105,12 @@ class EnergyOffsetArray(object):
             Name of the data column in the table
         """
         filename = make_path(filename)
-        # import IPython; IPython.embed()
         table = Table.read(str(filename), hdu=hdu, format='fits')
         return cls.from_table(table, data_name)
 
     @classmethod
     def from_table(cls, table, data_name="data"):
-        """Create `EnergyOffsetArray` from  `~astropy.table.Table`.
+        """Create from `~astropy.table.Table`.
 
         Parameters
         ----------
@@ -137,10 +124,15 @@ class EnergyOffsetArray(object):
         energy_edges = _make_bin_edges_array(table['ENERG_LO'].squeeze(), table['ENERG_HI'].squeeze())
         energy_edges = EnergyBounds(energy_edges, table['ENERG_LO'].unit)
         data = Quantity(table[data_name].squeeze(), table[data_name].unit)
-        return cls(energy_edges, offset_edges, data, data_units=str(data.unit))
+        if data_name + "_err" in table.colnames:
+            data_err = Quantity(table[data_name + "_err"].squeeze(), table[data_name + "_err"].unit)
+        else:
+            data_err = None
+
+        return cls(energy_edges, offset_edges, data, data_units=str(data.unit), data_err=data_err)
 
     def write(self, filename, data_name="data", **kwargs):
-        """ Write `EnergyOffsetArray` to FITS file.
+        """Write to FITS file.
 
         Parameters
         ----------
@@ -152,7 +144,7 @@ class EnergyOffsetArray(object):
         self.to_table(data_name).write(filename, **kwargs)
 
     def to_table(self, data_name="data"):
-        """Convert `EnergyOffsetArray` to astropy table format.
+        """Convert to `~astropy.table.Table`.
 
         Parameters
         ----------
@@ -170,12 +162,14 @@ class EnergyOffsetArray(object):
         table['ENERG_LO'] = Quantity([self.energy[:-1]], unit=self.energy.unit)
         table['ENERG_HI'] = Quantity([self.energy[1:]], unit=self.energy.unit)
         table[data_name] = Quantity([self.data], unit=self.data.unit)
+        if self.data_err is not None:
+            table[data_name + "_err"] = Quantity([self.data_err], unit=self.data_err.unit)
 
         return table
 
     def evaluate(self, energy=None, offset=None,
                  interp_kwargs=None):
-        """Interpolate the value of the `EnergyOffsetArray` at a given offset and Energy.
+        """Interpolate at a given offset and energy.
 
         Parameters
         ----------
@@ -191,10 +185,10 @@ class EnergyOffsetArray(object):
         values : `~astropy.units.Quantity`
             Interpolated value
         """
+        from scipy.interpolate import RegularGridInterpolator
         if not interp_kwargs:
             interp_kwargs = dict(bounds_error=False, fill_value=None)
 
-        from scipy.interpolate import RegularGridInterpolator
         if energy is None:
             energy = self.energy.log_centers
         if offset is None:
@@ -203,7 +197,7 @@ class EnergyOffsetArray(object):
         energy = Energy(energy).to('TeV')
         offset = Angle(offset).to('deg')
 
-        energy_bin = self.energy.log_centers
+        energy_bin = self.energy.to('TeV').log_centers
         offset_bin = self.offset_bin_center
         points = (energy_bin, offset_bin)
         interpolator = RegularGridInterpolator(points, self.data.value, **interp_kwargs)
@@ -238,7 +232,7 @@ class EnergyOffsetArray(object):
         return bin_volume.to('TeV sr')
 
     def evaluate_at_energy(self, energy, interp_kwargs=None):
-        """Evaluate the `EnergyOffsetArray` at one given energy.
+        """Evaluate at one given energy.
 
         Parameters
         ----------
@@ -252,14 +246,13 @@ class EnergyOffsetArray(object):
         table : `~astropy.table.Table`
             Table with two columns: offset, value
         """
-
         table = Table()
         table["offset"] = self.offset_bin_center
         table["value"] = self.evaluate(energy, None, interp_kwargs)[0, :]
         return table
 
     def evaluate_at_offset(self, offset, interp_kwargs=None):
-        """Evaluate the `EnergyOffsetArray` at one given offset.
+        """Evaluate at one given offset.
 
         Parameters
         ----------
@@ -311,7 +304,7 @@ class EnergyOffsetArray(object):
         return table
 
     def to_cube(self, coordx_edges=None, coordy_edges=None, energy_edges=None, interp_kwargs=None):
-        """Transform the `EnergyOffsetArray` into a `Cube`.
+        """Transform into a `FOVCube`.
 
         Parameters
         ----------
@@ -326,8 +319,8 @@ class EnergyOffsetArray(object):
 
         Returns
         -------
-        cube : `~gammapy.background.Cube`
-            Cube
+        cube : `~gammapy.background.FOVCube`
+            FOVCube
         """
         if coordx_edges is None:
             offmax = self.offset.max() / 2.
@@ -355,4 +348,4 @@ class EnergyOffsetArray(object):
                                  len(coordx_edges) - 1))
         for i in range(len(energy_edges.log_centers)):
             data_reshape[i, :, :] = np.reshape(data[i, :], shape)
-        return Cube(coordx_edges, coordy_edges, energy_edges, data_reshape)
+        return FOVCube(coordx_edges, coordy_edges, energy_edges, data_reshape)

@@ -2,7 +2,8 @@
 from __future__ import absolute_import, division, print_function, unicode_literals
 import numpy as np
 from numpy.testing import assert_allclose, assert_equal
-from astropy.tests.helper import assert_quantity_allclose, pytest
+from astropy.tests.helper import assert_quantity_allclose
+import pytest
 from astropy.table import Table
 import astropy.units as u
 from astropy.units import Quantity
@@ -10,22 +11,20 @@ from astropy.coordinates import Angle, SkyCoord
 from astropy.modeling.models import Gaussian1D
 from regions import CircleSkyRegion
 from ...utils.testing import requires_dependency, requires_data
-from ...datasets import gammapy_extra
-from ...background import GaussianBand2D, CubeBackgroundModel, EnergyOffsetBackgroundModel
 from ...utils.energy import EnergyBounds
-from ...data import ObservationTable
-from ...data import DataStore, EventList
+from ...data import ObservationTable, DataStore, EventList
 from ...background.models import _compute_pie_fraction, _select_events_outside_pie
+from ...background import GaussianBand2D, FOVCubeBackgroundModel, EnergyOffsetBackgroundModel
 
 
 @requires_dependency('scipy')
 class TestGaussianBand2D:
     def setup(self):
         table = Table()
-        table['x'] = [-30, -10, 10, 20]
-        table['amplitude'] = [0, 1, 10, 0]
-        table['mean'] = [-1, 0, 1, 0]
-        table['stddev'] = [0.4, 0.5, 0.3, 1.0]
+        table['GLON'] = [-30, -10, 10, 20] * u.deg
+        table['Surface_Brightness'] = [0, 1, 10, 0] * u.Unit('cm-2 s-1 sr-1')
+        table['GLAT'] = [-1, 0, 1, 0] * u.deg
+        table['Width'] = [0.4, 0.5, 0.3, 1.0] * u.deg
         self.table = table
         self.model = GaussianBand2D(table)
 
@@ -33,19 +32,16 @@ class TestGaussianBand2D:
         x = np.linspace(-100, 20, 5)
         y = np.linspace(-2, 2, 7)
         x, y = np.meshgrid(x, y)
-        image = self.model.evaluate(x, y)
-        assert_allclose(image.sum(), 1.223962643740966)
+        coords = SkyCoord(x, y, unit='deg', frame='galactic')
+        image = self.model.evaluate(coords)
+        desired = 1.223962643740966 * u.Unit('cm-2 s-1 sr-1')
+        assert_quantity_allclose(image.sum(), desired)
 
     def test_parvals(self):
-        par = self.model.parvals(-30)
-        assert_allclose(par['amplitude'], 0)
-        assert_allclose(par['mean'], -1)
-        assert_allclose(par['stddev'], 0.4)
-
-    def test_y_model(self):
-        model = self.model.y_model(-30)
-        assert isinstance(model, Gaussian1D)
-        assert_allclose(model.parameters, [0, -1, 0.4])
+        glon = Angle(10, unit='deg')
+        assert_quantity_allclose(self.model.peak_brightness(glon), 10 * u.Unit('cm-2 s-1 sr-1'))
+        assert_quantity_allclose(self.model.peak_latitude(glon), 1 * u.deg)
+        assert_quantity_allclose(self.model.width(glon), 0.3 * u.deg)
 
 
 # TODO: broken code ... clean up!
@@ -55,8 +51,8 @@ class TestCubeBackgroundModel:
     def test_read(self):
 
         # test shape and scheme of cubes when reading a file
-        filename = gammapy_extra.filename('test_datasets/background/bg_cube_model_test2.fits.gz')
-        bg_cube_model = CubeBackgroundModel.read(filename, format='table')
+        filename = '$GAMMAPY_EXTRA/test_datasets/background/bg_cube_model_test2.fits.gz'
+        bg_cube_model = FOVCubeBackgroundModel.read(filename, format='table')
         cubes = [bg_cube_model.counts_cube,
                  bg_cube_model.livetime_cube,
                  bg_cube_model.background_cube]
@@ -70,14 +66,14 @@ class TestCubeBackgroundModel:
 
     def test_write(self, tmpdir):
 
-        filename = gammapy_extra.filename('test_datasets/background/bg_cube_model_test2.fits.gz')
-        bg_cube_model_1 = CubeBackgroundModel.read(filename, format='table')
+        filename = '$GAMMAPY_EXTRA/test_datasets/background/bg_cube_model_test2.fits.gz'
+        bg_cube_model_1 = FOVCubeBackgroundModel.read(filename, format='table')
 
         outfile = str(tmpdir / 'cubebackground_table_test.fits')
         bg_cube_model_1.write(outfile, format='table')
 
         # test if values are correct in the saved file: compare both files
-        bg_cube_model_2 = CubeBackgroundModel.read(outfile, format='table')
+        bg_cube_model_2 = FOVCubeBackgroundModel.read(outfile, format='table')
         cubes1 = [bg_cube_model_1.counts_cube,
                   bg_cube_model_1.livetime_cube,
                   bg_cube_model_1.background_cube]
@@ -94,7 +90,7 @@ class TestCubeBackgroundModel:
 
         obs_table = ObservationTable()
         obs_table['OBS_ID'] = np.arange(100)
-        bg_cube_model = CubeBackgroundModel.define_cube_binning(
+        bg_cube_model = FOVCubeBackgroundModel.define_cube_binning(
             observation_table=obs_table, method='default',
         )
 
@@ -103,8 +99,8 @@ class TestCubeBackgroundModel:
     @requires_dependency('scipy')
     def test_smooth(self):
 
-        filename = gammapy_extra.filename('test_datasets/background/bg_cube_model_test2.fits.gz')
-        bg_cube_model1 = CubeBackgroundModel.read(filename, format='table')
+        filename = '$GAMMAPY_EXTRA/test_datasets/background/bg_cube_model_test2.fits.gz'
+        bg_cube_model1 = FOVCubeBackgroundModel.read(filename, format='table')
 
         bg_cube_model2 = bg_cube_model1
 
@@ -127,7 +123,10 @@ def make_test_array(empty=True):
         multi_array.counts.data.value[:] = 1
         multi_array.livetime.data.value[:] = 2
         multi_array.bg_rate.data.value[:] = 3
-
+        multi_array.counts.data_err = Quantity(np.ones(multi_array.counts.data.value.shape),
+                                               multi_array.counts.data.unit)
+        multi_array.bg_rate.data_err = Quantity(5 * np.ones(multi_array.counts.data.value.shape),
+                                                multi_array.bg_rate.data.unit)
     return multi_array
 
 
@@ -200,13 +199,14 @@ def test_select_events_outside_pie():
     pointing_position = SkyCoord(0.5, 0.5, unit='deg')
 
     # Create fake EventList with the radec of all the pixel in the empty image
-    events = EventList()
-    events["RA"] = [0.25, 0.02, 359.3, 1.04, 1.23, 359.56, 359.48]
-    events["DEC"] = [0.72, 0.96, 1.71, 1.05, 0.19, 2.01, 0.24]
+    table = Table()
+    table['RA'] = [0.25, 0.02, 359.3, 1.04, 1.23, 359.56, 359.48] * u.deg
+    table['DEC'] = [0.72, 0.96, 1.71, 1.05, 0.19, 2.01, 0.24] * u.deg
+    events = EventList(table=table)
 
     # Test that if the sources are out of the fov, it gives the index for all the events since no event will be removed
     idx = _select_events_outside_pie(excluded_sources, events, pointing_position, Angle(0.3, "deg"))
-    assert_allclose(np.arange(len(events)), idx)
+    assert_allclose(np.arange(len(events.table)), idx)
 
     # Test if after calling the select_events_outside_pie, the image is 0 inside the pie and 1 outside the pie
     idx = _select_events_outside_pie(excluded_sources, events, pointing_position, Angle(5, "deg"))
@@ -218,6 +218,20 @@ class TestEnergyOffsetBackgroundModel:
     def test_read_write(self, tmpdir):
         multi_array = make_test_array(empty=False)
         filename = str(tmpdir / 'multidata.fits')
+        multi_array.write(filename)
+        multi_array2 = EnergyOffsetBackgroundModel.read(filename)
+
+        assert_quantity_allclose(multi_array.counts.data, multi_array2.counts.data)
+        assert_quantity_allclose(multi_array.livetime.data, multi_array2.livetime.data)
+        assert_quantity_allclose(multi_array.bg_rate.data, multi_array2.bg_rate.data)
+        assert_quantity_allclose(multi_array.counts.energy, multi_array2.counts.energy)
+        assert_quantity_allclose(multi_array.counts.offset, multi_array2.counts.offset)
+        assert_quantity_allclose(multi_array.counts.data_err, multi_array2.counts.data_err)
+        assert_quantity_allclose(multi_array.bg_rate.data_err, multi_array2.bg_rate.data_err)
+
+        # Test without any error on the counts or the bg_rate
+        multi_array = make_test_array(empty=True)
+        filename = str(tmpdir / 'multidata2.fits')
         multi_array.write(filename)
         multi_array2 = EnergyOffsetBackgroundModel.read(filename)
 
@@ -255,5 +269,6 @@ class TestEnergyOffsetBackgroundModel:
         offmax = multi_array1.counts.offset.max()
 
         # This is important since in the counts array the events > offsetmax will not be in the histogram.
-        nevents_sup_offmax = len(np.where(events[idx].offset > offmax)[0])
+        events2 = events.select_row_subset(idx)
+        nevents_sup_offmax = len(np.where(events2.offset > offmax)[0])
         assert_allclose(np.sum(multi_array1.counts.data), len(idx) - nevents_sup_offmax)

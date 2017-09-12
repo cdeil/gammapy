@@ -10,6 +10,7 @@ from astropy.coordinates import SkyCoord, AltAz, Angle
 from astropy.table import Table
 from ..extern.pathlib import Path
 from ..utils.random import sample_sphere, sample_powerlaw, get_random_state
+from ..utils.time import time_ref_from_dict, time_relative_to_ref
 from ..utils.fits import table_to_fits_table
 
 __all__ = [
@@ -45,7 +46,7 @@ def make_test_psf(energy_bins=15, theta_bins=12):
     energies_all = np.logspace(-1, 2, energy_bins + 1)
     energies_lo = energies_all[:-1]
     energies_hi = energies_all[1:]
-    theta_lo = theta_hi = np.linspace(0, 2.2, theta_bins)
+    theta_lo = np.linspace(0, 2.2, theta_bins)
 
     def sigma_energy_theta(energy, theta, sigma):
         # log-linear dependency of sigma with energy
@@ -67,16 +68,14 @@ def make_test_psf(energy_bins=15, theta_bins=12):
     for norm in 302.654 * np.array([1, 0.0406003, 0.444632]):
         norms.append(norm * np.ones((theta_bins, energy_bins)))
 
-    psf = EnergyDependentMultiGaussPSF(Quantity(energies_lo, 'TeV'),
-                                       Quantity(energies_hi, 'TeV'),
-                                       Quantity(theta_lo, 'deg'),
-                                       sigmas, norms
-                                       )
-
-    return psf
+    return EnergyDependentMultiGaussPSF(Quantity(energies_lo, 'TeV'),
+                                        Quantity(energies_hi, 'TeV'),
+                                        Quantity(theta_lo, 'deg'),
+                                        sigmas, norms,
+                                        )
 
 
-def make_test_observation_table(observatory_name='HESS', n_obs=10,
+def make_test_observation_table(observatory_name='hess', n_obs=10,
                                 az_range=Angle([0, 360], 'deg'),
                                 alt_range=Angle([45, 90], 'deg'),
                                 date_range=(Time('2010-01-01'),
@@ -133,7 +132,6 @@ def make_test_observation_table(observatory_name='HESS', n_obs=10,
     obs_table : `~gammapy.data.ObservationTable`
         Observation table.
     """
-    from ..time import time_ref_from_dict, time_relative_to_ref
     from ..data import ObservationTable, observatory_locations
     random_state = get_random_state(random_state)
 
@@ -325,7 +323,7 @@ def make_test_bg_cube_model(detx_range=Angle([-10., 10.], 'deg'),
         observation altitude angle for the model.
     sigma : `~astropy.coordinates.Angle`, optional
         Width of the gaussian model used for the spatial coordinates.
-    spectral_index : double, optional
+    spectral_index : float, optional
         Index for the power-law model used for the energy coordinate.
     apply_mask : bool, optional
         If set, 1/4th of the image is masked (for **x > x_center**
@@ -336,10 +334,10 @@ def make_test_bg_cube_model(detx_range=Angle([-10., 10.], 'deg'),
 
     Returns
     -------
-    bg_cube_model : `~gammapy.background.CubeBackgroundModel`
+    bg_cube_model : `~gammapy.background.FOVCubeBackgroundModel`
         Bacground cube model.
     """
-    from ..background import CubeBackgroundModel
+    from ..background import FOVCubeBackgroundModel
 
     # spatial bins (linear)
     delta_x = (detx_range[1] - detx_range[0]) / ndetx_bins
@@ -349,10 +347,8 @@ def make_test_bg_cube_model(detx_range=Angle([-10., 10.], 'deg'),
     dety_bin_edges = np.arange(ndety_bins + 1) * delta_y + dety_range[0]
 
     # energy bins (logarithmic)
-    log_delta_energy = (np.log(energy_band[1].value)
-                        - np.log(energy_band[0].value)) / nenergy_bins
-    energy_bin_edges = np.exp(np.arange(nenergy_bins + 1) * log_delta_energy
-                              + np.log(energy_band[0].value))
+    log_delta_energy = (np.log(energy_band[1].value) - np.log(energy_band[0].value)) / nenergy_bins
+    energy_bin_edges = np.exp(np.arange(nenergy_bins + 1) * log_delta_energy + np.log(energy_band[0].value))
     energy_bin_edges = Quantity(energy_bin_edges, energy_band[0].unit)
     # TODO: this function should be reviewed/re-written, when
     # the following PR is completed:
@@ -360,9 +356,9 @@ def make_test_bg_cube_model(detx_range=Angle([-10., 10.], 'deg'),
 
     # define empty bg cube model and set bins
 
-    bg_cube_model = CubeBackgroundModel.set_cube_binning(detx_edges=detx_bin_edges,
-                                                         dety_edges=dety_bin_edges,
-                                                         energy_edges=energy_bin_edges)
+    bg_cube_model = FOVCubeBackgroundModel.set_cube_binning(detx_edges=detx_bin_edges,
+                                                            dety_edges=dety_bin_edges,
+                                                            energy_edges=energy_bin_edges)
 
     # counts
 
@@ -435,7 +431,7 @@ def make_test_bg_cube_model(detx_range=Angle([-10., 10.], 'deg'),
 
 
 def make_test_dataset(outdir, overwrite=False,
-                      observatory_name='HESS', n_obs=10,
+                      observatory_name='hess', n_obs=10,
                       az_range=Angle([0, 360], 'deg'),
                       alt_range=Angle([45, 90], 'deg'),
                       date_range=(Time('2010-01-01'),
@@ -488,7 +484,7 @@ def make_test_dataset(outdir, overwrite=False,
         the observations.
     sigma : `~astropy.coordinates.Angle`, optional
         Width of the gaussian model used for the spatial coordinates.
-    spectral_index : double, optional
+    spectral_index : float, optional
         Index for the power-law model used for the energy coordinate.
     random_state : {int, 'random-seed', 'global-rng', `~numpy.random.RandomState`}, optional
         Defines random number generator initialisation.
@@ -516,8 +512,8 @@ def make_test_dataset(outdir, overwrite=False,
 
     # create data store for the organization of the files
     # using H.E.S.S.-like dir/file naming scheme
-    if observatory_name == 'HESS':
-        scheme = 'HESS'
+    if observatory_name == 'hess':
+        scheme = 'hess'
     else:
         s_error = "Warning! Storage scheme for {}".format(observatory_name)
         s_error += "not implemented. Only H.E.S.S. scheme is available."
@@ -582,7 +578,7 @@ def make_test_eventlist(observation_table,
         Observation ID of the observation to fake inside the observation table.
     sigma : `~astropy.coordinates.Angle`, optional
         Width of the gaussian model used for the spatial coordinates.
-    spectral_index : double, optional
+    spectral_index : float, optional
         Index for the power-law model used for the energy coordinate.
     random_state : {int, 'random-seed', 'global-rng', `~numpy.random.RandomState`}, optional
         Defines random number generator initialisation.

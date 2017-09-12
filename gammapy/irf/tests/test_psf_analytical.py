@@ -5,7 +5,7 @@ from numpy.testing.utils import assert_allclose
 from astropy.utils.data import get_pkg_data_filename
 from astropy.io import fits
 from astropy.units import Quantity
-from astropy.tests.helper import pytest
+import pytest
 from astropy.coordinates import Angle
 from ...utils.testing import requires_dependency, requires_data
 from ...irf import EnergyDependentMultiGaussPSF
@@ -53,7 +53,7 @@ def test_to_table_psf(energy):
     psf = EnergyDependentMultiGaussPSF.read(filename, hdu='PSF_2D_GAUSS')
     theta = Angle(0, 'deg')
 
-    table_psf = psf.to_table_psf(theta)
+    table_psf = psf.to_energy_dependent_table_psf(theta)
     interpol_param = dict(method='nearest', bounds_error=False)
     table_psf_at_energy = table_psf.table_psf_at_energy(energy, interpol_param)
     psf_at_energy = psf.psf_at_energy_and_theta(energy, theta)

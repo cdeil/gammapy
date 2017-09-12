@@ -6,15 +6,16 @@ import numpy as np
 from astropy.extern.six.moves import range
 from astropy.extern.six import iteritems
 
-__all__ = ['fc_find_acceptance_interval_gauss',
-           'fc_find_acceptance_interval_poisson',
-           'fc_construct_acceptance_intervals_pdfs',
-           'fc_get_limits',
-           'fc_fix_limits',
-           'fc_find_limit',
-           'fc_find_average_upper_limit',
-           'fc_construct_acceptance_intervals',
-           ]
+__all__ = [
+    'fc_find_acceptance_interval_gauss',
+    'fc_find_acceptance_interval_poisson',
+    'fc_construct_acceptance_intervals_pdfs',
+    'fc_get_limits',
+    'fc_fix_limits',
+    'fc_find_limit',
+    'fc_find_average_upper_limit',
+    'fc_construct_acceptance_intervals',
+]
 
 log = logging.getLogger(__name__)
 
@@ -29,13 +30,13 @@ def fc_find_acceptance_interval_gauss(mu, sigma, x_bins, alpha):
 
     Parameters
     ----------
-    mu : double
+    mu : float
         Mean of the Gaussian
-    sigma : double
+    sigma : float
         Width of the Gaussian
     x_bins : array-like
         Bins in x
-    alpha : double
+    alpha : float
         Desired confidence level
 
     Returns
@@ -110,13 +111,13 @@ def fc_find_acceptance_interval_poisson(mu, background, x_bins, alpha):
 
     Parameters
     ----------
-    mu : double
+    mu : float
         Mean of the signal
-    background : double
+    background : float
         Mean of the background
     x_bins : array-like
         Bins in x
-    alpha : double
+    alpha : float
         Desired confidence level
 
     Returns
@@ -229,8 +230,11 @@ def fc_construct_acceptance_intervals_pdfs(matrix, alpha):
         # For each mu, this is the position of the largest entry that is not yet a rank.
         largest_entry_position = np.argmax(largest_entry, axis=1)
         # Invalidate indices where there is no maximum (every entry is already a rank)
-        largest_entry_position = [largest_entry_position[i] if largest_entry[i][largest_entry_position[i]] != -1 \
-                                      else -1 for i in range(len(largest_entry_position))]
+        largest_entry_position = [
+            largest_entry_position[i]
+            if largest_entry[i][largest_entry_position[i]] != -1 else -1
+            for i in range(len(largest_entry_position))
+        ]
         # Replace the largest entry with the highest rank so far plus one
         # Add the probability
         for i in range(number_mus):
@@ -310,7 +314,6 @@ def fc_fix_limits(lower_limit, upper_limit):
     upper_limit : array-like
         Feldman Cousins upper limit x-coordinates
     """
-
     all_fixed = False
 
     while not all_fixed:
@@ -333,7 +336,7 @@ def fc_find_limit(x_value, x_values, y_values):
 
     Parameters
     ----------
-    x_value : double
+    x_value : float
         The measured x value for which the upper limit is wanted.
     x_values : array-like
         The x coordinates of the confidence belt.
@@ -342,10 +345,9 @@ def fc_find_limit(x_value, x_values, y_values):
 
     Returns
     -------
-    limit : double
+    limit : float
         The Feldman Cousins limit
     """
-
     if x_value > max(x_values):
         raise ValueError("Measured x outside of confidence belt!")
 
@@ -363,7 +365,8 @@ def fc_find_limit(x_value, x_values, y_values):
             return y_values[i + 1]
 
 
-def fc_find_average_upper_limit(x_bins, matrix, upper_limit, mu_bins):
+def fc_find_average_upper_limit(x_bins, matrix, upper_limit, mu_bins,
+                                prob_limit=1e-5):
     r"""
     Function to calculate the average upper limit for a confidence belt
 
@@ -380,21 +383,31 @@ def fc_find_average_upper_limit(x_bins, matrix, upper_limit, mu_bins):
         Feldman Cousins upper limit x-coordinates
     mu_bins : array-like
         The bins used in mue direction.
+    prob_limit : float
+        Probability value at which x values are no longer considered for the
+        average limit.
 
     Returns
     -------
-    average_limit : double
+    average_limit : float
         Average upper limit
     """
-
-    avergage_limit = 0
+    average_limit = 0
     number_points = len(x_bins)
 
     for i in range(number_points):
-        limit = fc_find_limit(x_bins[i], upper_limit, mu_bins)
-        avergage_limit += matrix[0][i] * limit
+        # Bins with very low probability will not contribute to average limit
+        if matrix[0][i] < prob_limit:
+            continue
+        try:
+            limit = fc_find_limit(x_bins[i], upper_limit, mu_bins)
+        except:
+            log.warning("Warning: Calculation of average limit incomplete!")
+            log.warning("Add more bins in mu direction or decrease prob_limit.")
+            return average_limit
+        average_limit += matrix[0][i] * limit
 
-    return avergage_limit
+    return average_limit
 
 
 def fc_construct_acceptance_intervals(distribution_dict, bins, alpha):
@@ -416,7 +429,6 @@ def fc_construct_acceptance_intervals(distribution_dict, bins, alpha):
     acceptance_intervals : ndarray
         Acceptance intervals (1 means inside, 0 means outside)
     """
-
     distributions_scaled = []
 
     # Histogram gets rid of the last bin, so add one extra

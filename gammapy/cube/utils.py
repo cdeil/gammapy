@@ -4,159 +4,127 @@ Cube analysis utility functions.
 """
 from __future__ import absolute_import, division, print_function, unicode_literals
 import numpy as np
-from astropy.io.fits import ImageHDU
-from astropy.units import Quantity
-from astropy.coordinates import Angle
-from ..image import SkyImage
+from ..utils.energy import EnergyBounds
 from .core import SkyCube
 
 __all__ = [
     'compute_npred_cube',
-    'convolve_cube',
-    'cube_to_spec',
+    'compute_npred_cube_simple',
 ]
 
 
-def compute_npred_cube(flux_cube, exposure_cube, energy_bins,
+def compute_npred_cube(flux_cube, exposure_cube, ebounds,
                        integral_resolution=10):
-    """Computes predicted counts cube in energy bins.
+    """Compute predicted counts cube.
 
     Parameters
     ----------
     flux_cube : `SkyCube`
-        Differential flux cube.
+        Flux cube, really differential surface brightness in 'cm-2 s-1 TeV-1 sr-1'
     exposure_cube : `SkyCube`
-        Instrument exposure cube.
-    energy_bins : `~gammapy.utils.energy.EnergyBounds`
-        An array of Quantities specifying the edges of the energy band
-        required for the predicted counts cube.
+        Exposure cube
+    ebounds : `~astropy.units.Quantity`
+        Energy bounds for the output cube
     integral_resolution : int (optional)
         Number of integration steps in energy bin when computing integral flux.
 
     Returns
     -------
     npred_cube : `SkyCube`
-        Predicted counts cube in energy bins.
+        Predicted counts cube with energy bounds as given by the input ``ebounds``.
+
+    See also
+    --------
+    compute_npred_cube_simple
+
+    Examples
+    --------
+    Load an example dataset::
+
+        from gammapy.datasets import FermiGalacticCenter
+        from gammapy.utils.energy import EnergyBounds
+        from gammapy.irf import EnergyDependentTablePSF
+        from gammapy.cube import SkyCube, compute_npred_cube
+        
+        filenames = FermiGalacticCenter.filenames()
+        flux_cube = SkyCube.read(filenames['diffuse_model'], format='fermi-background')
+        exposure_cube = SkyCube.read(filenames['exposure_cube'], format='fermi-exposure')
+        psf = EnergyDependentTablePSF.read(filenames['psf'])
+        
+    Compute an ``npred`` cube and a PSF-convolved version::
+
+        flux_cube = flux_cube.reproject(exposure_cube)
+        ebounds = EnergyBounds([10, 30, 100, 500], 'GeV')
+        npred_cube = compute_npred_cube(flux_cube, exposure_cube, ebounds)
+        
+        kernels = psf.kernels(npred_cube)
+        npred_cube_convolved = npred_cube.convolve(kernels)
     """
+    _validate_inputs(flux_cube, exposure_cube)
+
+    # Make an empty cube with the requested energy binning
+    sky_geom = exposure_cube.sky_image_ref
+    energies = EnergyBounds(ebounds)
+    npred_cube = SkyCube.empty_like(sky_geom, energies=energies, unit='', fill=np.nan)
+
+    # Process and fill one energy bin at a time
+    for idx in range(len(ebounds) - 1):
+        emin, emax = ebounds[idx: idx + 2]
+        ecenter = np.sqrt(emin * emax)
+
+        flux = flux_cube.sky_image_integral(emin, emax, interpolation='linear', nbins=integral_resolution)
+        exposure = exposure_cube.sky_image(ecenter, interpolation='linear')
+        solid_angle = exposure.solid_angle()
+
+        npred = flux.data * exposure.data * solid_angle
+
+        npred_cube.data[idx] = npred.to('')
+
+    return npred_cube
+
+
+def compute_npred_cube_simple(flux_cube, exposure_cube):
+    """Compute predicted counts cube (using a simple method).
+
+    * Simply multiplies flux and exposure and pixel solid angle and energy bin width.
+    * No spatial reprojection, or interpolation or integration in energy.
+    * This is very fast, but can be inaccurate (e.g. for very large energy bins.)
+    * If you want a more fancy method, call `compute_npred_cube` instead.
+
+    Output cube energy bounds will be the same as for the exposure cube. 
+
+    Parameters
+    ----------
+    flux_cube : `SkyCube`
+        Differential flux cube
+    exposure_cube : `SkyCube`
+        Exposure cube
+
+    Returns
+    -------
+    npred_cube : `SkyCube`
+        Predicted counts cube
+
+    See also
+    --------
+    compute_npred_cube
+    """
+    _validate_inputs(flux_cube, exposure_cube)
+
+    solid_angle = exposure_cube.sky_image_ref.solid_angle()
+    # TODO: is this OK? Exposure cube has no `ebounds`, only `ecenter`, but npred needs `ebounds`, no?
+    de = exposure_cube.energy_width
+    flux = flux_cube.data
+    exposure = exposure_cube.data
+    npred = flux * exposure * solid_angle * de[:, np.newaxis, np.newaxis]
+
+    npred_cube = SkyCube.empty_like(exposure_cube)
+    npred_cube.data = npred.to('')
+    return npred_cube
+
+
+def _validate_inputs(flux_cube, exposure_cube):
     if flux_cube.data.shape[1:] != exposure_cube.data.shape[1:]:
         raise ValueError('flux_cube and exposure cube must have the same shape!\n'
                          'flux_cube: {0}\nexposure_cube: {1}'
                          ''.format(flux_cube.data.shape[1:], exposure_cube.data.shape[1:]))
-
-    energy_centers = energy_bins.log_centers
-    wcs = exposure_cube.wcs
-    coordinates = exposure_cube.coordinates()
-    lon = coordinates.data.lon
-    lat = coordinates.data.lat
-
-    solid_angle = exposure_cube.solid_angle
-    npred_cube = np.zeros((len(energy_bins) - 1,
-                           exposure_cube.data.shape[1], exposure_cube.data.shape[2]))
-    for i in range(len(energy_bins) - 1):
-        energy_bound = energy_bins[i:i + 2]
-        int_flux = flux_cube.integral_flux_image(energy_bound, integral_resolution)
-        int_flux = Quantity(int_flux.data, '1 / (cm2 s sr)')
-        exposure = Quantity(exposure_cube.flux(lon, lat,
-                                               energy_centers[i]).value, 'cm2 s')
-        npred_image = int_flux * exposure * solid_angle
-        npred_cube[i] = npred_image.to('')
-    npred_cube = np.nan_to_num(npred_cube)
-
-    npred_cube = SkyCube(data=npred_cube,
-                         wcs=wcs,
-                         energy=energy_bins)
-    return npred_cube
-
-
-def convolve_cube(cube, psf, offset_max):
-    """Convolves a predicted counts cube in energy bins with the an
-    energy-dependent PSF.
-
-    Parameters
-    ----------
-    cube : `SkyCube`
-        Counts cube in energy bins.
-    psf : `~gammapy.irf.EnergyDependentTablePSF`
-        Energy dependent PSF.
-    offset_max : `~astropy.units.Quantity`
-        Maximum offset in degrees of the PSF convolution kernel from its center.
-
-    Returns
-    -------
-    convolved_cube : `SkyCube`
-        PSF convolved predicted counts cube in energy bins.
-    """
-    from scipy.ndimage import convolve
-    energy = cube.energy
-    indices = np.arange(len(energy) - 1)
-    convolved_cube = np.zeros_like(cube.data)
-    pixel_size = Angle(np.abs(cube.wcs.wcs.cdelt[0]), 'deg')
-
-    for i in indices:
-        energy_band = energy[i:i + 2]
-        psf_at_energy = psf.table_psf_in_energy_band(energy_band)
-        kernel_image = psf_at_energy.kernel(pixel_size, offset_max, normalize=True)
-        convolved_cube[i] = convolve(cube.data[i], kernel_image,
-                                     mode='mirror')
-    convolved_cube = SkyCube(data=convolved_cube, wcs=cube.wcs,
-                             energy=cube.energy)
-    return convolved_cube
-
-
-def cube_to_image(cube, slicepos=None):
-    """Slice or project 3-dim cube into a 2-dim image.
-
-    Parameters
-    ----------
-    cube : `~astropy.io.fits.ImageHDU`
-        3-dim FITS cube
-    slicepos : int or None, optional
-        Slice position (None means to sum along the spectral axis)
-
-    Returns
-    -------
-    image : `~astropy.io.fits.ImageHDU`
-        2-dim FITS image
-    """
-    header = cube.header.copy()
-    header['NAXIS'] = 2
-
-    for key in ['NAXIS3', 'CRVAL3', 'CDELT3', 'CTYPE3', 'CRPIX3', 'CUNIT3']:
-        if key in header:
-            del header[key]
-
-    if slicepos is None:
-        data = cube.data.sum(0)
-    else:
-        data = cube.data[slicepos]
-    return ImageHDU(data, header)
-
-
-def cube_to_spec(cube, mask, weighting='none'):
-    """Integrate spatial dimensions of a FITS cube to give a spectrum.
-
-    TODO: give formulas.
-
-    Parameters
-    ----------
-    cube : `~astropy.io.fits.ImageHDU`
-        3-dim FITS cube
-    mask : numpy.array
-        2-dim mask array.
-    weighting : {'none', 'solid_angle'}, optional
-        Weighting factor to use.
-
-    Returns
-    -------
-    spectrum : numpy.array
-        Summed spectrum of pixels in the mask.
-    """
-
-    # TODO: clean up API and implementation and add test
-    value = cube.dat
-    image = SkyImage.read(cube)
-    A = image.solid_angle()
-    # Note that this is the correct way to get an average flux:
-
-    spec = (value * A).sum(-1).sum(-1)
-    return spec

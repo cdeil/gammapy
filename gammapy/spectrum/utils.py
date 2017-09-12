@@ -2,18 +2,17 @@
 from __future__ import absolute_import, division, print_function, unicode_literals
 import numpy as np
 from astropy.units import Quantity
-from gammapy.data import ObservationStats
 
 __all__ = [
     'LogEnergyAxis',
-    'calculate_predicted_counts',
-    'calculate_flux_point_binning',
+    'CountsPredictor',
     'integrate_spectrum',
 ]
 
 
 class LogEnergyAxis(object):
-    """Log10 energy axis.
+    """
+    Log energy axis.
 
     Defines a transformation between:
 
@@ -32,105 +31,83 @@ class LogEnergyAxis(object):
     ----------
     energy : `~astropy.units.Quantity`
         Energy array
+    mode : ['center', 'edges']
+        Whether the energy array represents the values at the center or edges of
+        the pixels.
     """
 
-    def __init__(self, energy):
-        self.energy = energy
-        self.x = np.log10(energy.value)
-        self.pix = np.arange(len(self.x))
+    def __init__(self, energy, mode='center'):
+        from scipy.interpolate import RegularGridInterpolator
 
-    def world2pix(self, energy):
-        """TODO: document.
+        if mode == 'center':
+            z = np.arange(len(energy))
+        elif mode == 'edges':
+            z = np.arange(len(energy)) - 0.5
+        else:
+            raise ValueError('Not a valid mode.')
+
+        self.mode = mode
+        self._eunit = energy.unit
+
+        log_e = np.log(energy.value)
+        kwargs = dict(bounds_error=False, fill_value=None, method='linear')
+        self._z_to_log_e = RegularGridInterpolator((z,), log_e, **kwargs)
+        self._log_e_to_z = RegularGridInterpolator((log_e,), z, **kwargs)
+
+    def wcs_world2pix(self, energy):
         """
-        # Convert `energy` to `x = log10(energy)`
-        x = np.log10(energy.to(self.energy.unit).value)
-
-        # Interpolate in `x`
-        pix = np.interp(x, self.x, self.pix)
-
-        return pix
-
-    def pix2world(self, pix):
-        """TODO: document.
-        """
-        # Interpolate in `x = log10(energy)`
-        x = np.interp(pix, self.pix, self.x)
-
-        # Convert `x` to `energy`
-        energy = Quantity(10 ** x, self.energy.unit)
-
-        return energy
-
-    def closest_point(self, energy):
-        """TODO: document
-        """
-        x = np.log10(energy.value)
-        # TODO: I'm not sure which is faster / better here?
-        index = np.argmin(np.abs(self.x - x))
-        # np.searchsorted(self.x, x)
-        return index
-
-    def bin_edges(self, energy):
-        """TODO: document.
+        Convert energy to pixel coordinates.
 
         Parameters
         ----------
-        TODO
-
-        Returns
-        -------
-        TODO
+        energy : `~astropy.units.Quantity`
+            Energy coordinate.
         """
-        try:
-            pix = np.where(energy >= self.energy)[0][-1]
-        except ValueError:
-            # Loop over es by hand
-            pix1 = np.empty_like(energy, dtype=int)
-            for ii in range(energy.size):
-                # print ii, e[ii], np.where(e[ii] >= self.e)
-                pix1[ii] = np.where(energy[ii] >= self.energy)[0][-1]
-        pix2 = pix1 + 1
-        energy1 = self.energy[pix1]
-        energy2 = self.energy[pix2]
+        log_e = np.log(energy.to(self._eunit).value)
+        log_e = np.atleast_1d(log_e)
+        return self._log_e_to_z(log_e)
 
-        return pix1, pix2, energy1, energy2
+    def wcs_pix2world(self, z):
+        """
+        Convert pixel to energy coordinates.
+
+        Parameters
+        ----------
+        z : float
+            Pixel coordinate
+        """
+        z = np.atleast_1d(z)
+        log_e = self._z_to_log_e(z)
+        return np.exp(log_e) * self._eunit
 
 
-def calculate_predicted_counts(model, aeff, edisp, livetime, e_reco=None):
-    """Get npred 
+class CountsPredictor(object):
+    """Calculate number of predicted counts (``npred``).
 
-    The true energy binning is inferred from the provided
-    `~gammapy.irf.EffectiveAreaTable`. The reco energy binning can be inferred
-    from the `~gammapy.irf.EnergyDispersion` or be given as a parameter.
+    The true and reconstructed energy binning are inferred from the provided IRFs.
 
     Parameters
     ----------
     model : `~gammapy.spectrum.models.SpectralModel`
         Spectral model
-    livetime : `~astropy.units.Quantity`
-        Observation duration
     aeff : `~gammapy.irf.EffectiveAreaTable`
         EffectiveArea
-    edisp : `~gammapy.irf.EnergyDispersion`
+    edisp : `~gammapy.irf.EnergyDispersion`, optional
         EnergyDispersion
-    e_reco : `~astropy.units.Quantity`, optional
-        Desired energy axis of the prediced counts vector By default, the reco
-        energy axis of the energy dispersion matrix is used.
-
-    Returns
-    -------
-    counts : `~gammapy.spectrum.CountsSpectrum`
-        Predicted counts
+    livetime : `~astropy.units.Quantity`
+        Observation duration (may be contained in aeff)
+    e_true : `~astropy.units.Quantity`, optional
+        Desired energy axis of the prediced counts vector if no IRFs are given
 
     Examples
     --------
-    Calculate prediced counts in a desired reconstruced energy binning 
+    Calculate prediced counts in a desired reconstruced energy binning
 
     .. plot::
         :include-source:
 
         from gammapy.irf import EnergyDispersion, EffectiveAreaTable
-        from gammapy.spectrum import models, calculate_predicted_counts
+        from gammapy.spectrum import models, CountsPredictor
         import numpy as np
         import astropy.units as u
         import matplotlib.pyplot as plt
@@ -147,96 +124,81 @@ def calculate_predicted_counts(model, aeff, edisp, livetime, e_reco=None):
                                 reference=1*u.TeV)
 
         livetime = 1 * u.h
-        e_reco_desired = np.logspace(-1, 1, 15) * u.TeV
 
-        npred = calculate_predicted_counts(model=model,
-                                           aeff=aeff,
-                                           edisp=edisp,
-                                           livetime=livetime,
-                                           e_reco=e_reco_desired)
-
-        npred.plot_hist()
+        predictor = CountsPredictor(model=model,
+                                    aeff=aeff,
+                                    edisp=edisp,
+                                    livetime=livetime)
+        predictor.run()
+        predictor.npred.plot_hist()
         plt.show()
     """
-    from . import CountsSpectrum
 
-    true_energy = aeff.energy.data.to('TeV')
-    flux = model.integral(emin=true_energy[:-1], emax=true_energy[1:])
+    def __init__(self, model, aeff=None, edisp=None, livetime=None, e_true=None):
+        self.model = model
+        self.aeff = aeff
+        self.edisp = edisp
+        self.livetime = livetime
+        self.e_true = e_true
+        self.e_reco = None
 
-    # Need to fill nan values in aeff due to matrix multiplication with RMF
-    counts = flux * livetime * aeff.evaluate(fill_nan=True)
-    counts = counts.to('')
-    reco_counts = edisp.apply(counts, e_reco=e_reco)
-    e_reco = e_reco or edisp.e_reco.data
-    return CountsSpectrum(data=reco_counts, energy=e_reco)
+        self.true_flux = None
+        self.true_counts = None
+        self.npred = None
 
+    def run(self):
+        self.integrate_model()
+        self.apply_aeff()
+        self.apply_edisp()
 
-def calculate_flux_point_binning(obs_list, min_signif):
-    """Compute energy binning
+    def integrate_model(self):
+        """Integrate model in true energy space"""
+        if self.aeff is not None:
+            # TODO: True energy is converted to model amplitude unit. See issue 869
+            ref_unit = None
+            try:
+                for unit in self.model.parameters['amplitude'].unit.bases:
+                    if unit.is_equivalent('eV'):
+                        ref_unit = unit
+            except IndexError:
+                ref_unit = 'TeV'
+            self.e_true = self.aeff.energy.bins.to(ref_unit)
+        else:
+            if self.e_true is None:
+                raise ValueError("No true energy binning given")
 
-    This is usefule to get an energy binning to use with
-    :func:`~gammapy.spectrum.DifferentialFluxPoints.compute` Each bin in the
-    resulting energy binning will include a ``min_signif`` source detection. 
+        self.true_flux = self.model.integral(emin=self.e_true[:-1],
+                                             emax=self.e_true[1:],
+                                             intervals=True)
 
-    TODO: It is required that at least two fine bins be included in one
-    flux point interval, otherwise the sherpa covariance method breaks
-    down.
+    def apply_aeff(self):
+        if self.aeff is not None:
+            cts = self.true_flux * self.aeff.data.data
+            if cts.unit.is_equivalent('s-1'):
+                cts *= self.livetime
+        else:
+            cts = self.true_flux
 
-    Parameters
-    ----------
-    obs_list : `~gammapy.spectrum.SpectrumObservationList`
-        Observations
-    min_signif : float
-        Required significance for each bin
+        self.true_counts = cts.to('')
 
-    Returns
-    -------
-    binning : `~astropy.units.Quantity` 
-        Energy binning
-    """
-    from . import SpectrumObservation
-    # NOTE: Results may vary from FitSpectrum since there the rebin
-    # parameter can only have fixed values, here it grows linearly. Also it
-    # has to start at 2 here (see docstring)
+    def apply_edisp(self):
+        from . import CountsSpectrum
+        if self.edisp is not None:
+            cts = self.edisp.apply(self.true_counts)
+            self.e_reco = self.edisp.e_reco.bins
+        else:
+            cts = self.true_counts
+            self.e_reco = self.e_true
 
-    # rebin_factor = 1
-    rebin_factor = 2
-    
-    obs = SpectrumObservation.stack(obs_list)
-
-    # First first bin above low threshold and last bin below high threshold
-    current_ebins = obs.on_vector.energy
-    current_bin = (current_ebins.find_node(obs.lo_threshold) + 1)[0]
-    max_bin = (current_ebins.find_node(obs.hi_threshold))[0]
-
-    # List holding final energy binning
-    binning = [current_ebins.data[current_bin]]
-
-    # Precompute ObservationStats for each bin
-    obs_stats = [obs.stats(i) for i in range(current_ebins.nbins)]
-    while(current_bin + rebin_factor <= max_bin):
-        # Merge bins together until min_signif is reached
-        stats_list = obs_stats[current_bin:current_bin + rebin_factor:1]
-        stats = ObservationStats.stack(stats_list)
-        sigma = stats.sigma
-        if (sigma < min_signif or np.isnan(sigma)):
-            rebin_factor += 1
-            continue
-
-        # Append upper bin edge of good energy bin to final binning
-        binning.append(current_ebins.data[current_bin + rebin_factor])
-        current_bin += rebin_factor
-
-    binning = Quantity(binning)
-    # Replace highest bin edge by high threshold
-    binning[-1] = obs.hi_threshold
-
-    return binning
+        self.npred = CountsSpectrum(data=cts,
+                                    energy_lo=self.e_reco[:-1],
+                                    energy_hi=self.e_reco[1:])
 
 
 def integrate_spectrum(func, xmin, xmax, ndecade=100, intervals=False):
     """
     Integrate 1d function using the log-log trapezoidal rule. If scalar values
+
     for xmin and xmax are passed an oversampled grid is generated using the
     ``ndecade`` keyword argument. If xmin and xmax arrays are passed, no
     oversampling is performed and the integral is computed in the provided
@@ -248,7 +210,7 @@ def integrate_spectrum(func, xmin, xmax, ndecade=100, intervals=False):
         Function to integrate.
     xmin : `~astropy.units.Quantity` or array-like
         Integration range minimum
-    xmax : `~astropy.units.Quantity` or array-like 
+    xmax : `~astropy.units.Quantity` or array-like
         Integration range minimum
     ndecade : int, optional
         Number of grid points per decade used for the integration.
@@ -260,7 +222,7 @@ def integrate_spectrum(func, xmin, xmax, ndecade=100, intervals=False):
     if isinstance(xmin, Quantity):
         unit = xmin.unit
         xmin = xmin.value
-        xmax = xmax.value
+        xmax = xmax.to(unit).value
         is_quantity = True
 
     if np.isscalar(xmin):
@@ -276,7 +238,7 @@ def integrate_spectrum(func, xmin, xmax, ndecade=100, intervals=False):
 
     y = func(x)
 
-    val = _trapz_loglog(y, x, ulog10=True, intervals=intervals)
+    val = _trapz_loglog(y, x, intervals=intervals)
 
     return val
 
@@ -284,7 +246,7 @@ def integrate_spectrum(func, xmin, xmax, ndecade=100, intervals=False):
 # This function is copied over from https://github.com/zblz/naima/blob/master/naima/utils.py#L261
 # and slightly modified to allow use with the uncertainties package
 
-def _trapz_loglog(y, x, axis=-1, intervals=False, ulog10=False):
+def _trapz_loglog(y, x, axis=-1, intervals=False):
     """
     Integrate along the given axis using the composite trapezoidal rule in
     loglog space.
@@ -301,9 +263,6 @@ def _trapz_loglog(y, x, axis=-1, intervals=False, ulog10=False):
         Specify the axis.
     intervals : bool, optional
         Return array of shape x not the total integral, default: False
-    ulog10 : bool, optional
-        Use `~uncertainties.unumpy.log10` to allow uarrays for y and do error
-        propagation for the integral value.
 
     Returns
     -------
@@ -311,9 +270,6 @@ def _trapz_loglog(y, x, axis=-1, intervals=False, ulog10=False):
         Definite integral as approximated by trapezoidal rule in loglog space.
     """
     log10 = np.log10
-
-    if ulog10:
-        from uncertainties.unumpy import log10
 
     try:
         y_unit = y.unit
@@ -333,6 +289,17 @@ def _trapz_loglog(y, x, axis=-1, intervals=False, ulog10=False):
     slice2 = [slice(None)] * y.ndim
     slice1[axis] = slice(None, -1)
     slice2[axis] = slice(1, None)
+
+    # arrays with uncertainties contain objects
+    if y.dtype == 'O':
+        from uncertainties.unumpy import log10
+        # uncertainties.unumpy.log10 can't deal with tiny values see
+        # https://github.com/gammapy/gammapy/issues/687, so we filter out the values
+        # here. As the values are so small it doesn't affect the final result.
+        # the sqrt is taken to create a margin, because of the later division
+        # y[slice2] / y[slice1]
+        valid = y > np.sqrt(np.finfo(float).tiny)
+        x, y = x[valid], y[valid]
 
     if x.ndim == 1:
         shape = [1] * y.ndim

@@ -1,18 +1,18 @@
 # Licensed under a 3-clause BSD style license - see LICENSE.rst
 from __future__ import absolute_import, division, print_function, unicode_literals
 import logging
-from astropy.io import fits
-from gammapy.data import EventList
-from gammapy.image import bin_events_in_image
+import numpy as np
 from ..utils.scripts import get_parser
+from ..data import EventList
+from ..image import SkyImage
 
-__all__ = ['image_bin']
+__all__ = ['make_counts_image']
 
 log = logging.getLogger(__name__)
 
 
 def image_bin_main(args=None):
-    parser = get_parser(image_bin)
+    parser = get_parser(make_counts_image)
     parser.add_argument('event_file', type=str,
                         help='Input FITS event file name')
     parser.add_argument('reference_file', type=str,
@@ -22,20 +22,22 @@ def image_bin_main(args=None):
     parser.add_argument('--overwrite', action='store_true',
                         help='Overwrite existing output file?')
     args = parser.parse_args(args)
-    image_bin(**vars(args))
+    make_counts_image(**vars(args))
 
 
-def image_bin(event_file,
-              reference_file,
-              out_file,
-              overwrite):
+def make_counts_image(event_file,
+                      reference_file,
+                      out_file,
+                      overwrite):
     """Bin events into an image."""
-
     log.info('Reading {}'.format(event_file))
     events = EventList.read(event_file)
 
-    reference_image = fits.open(reference_file)[0]
-    out_image = bin_events_in_image(events, reference_image)
+    log.info('Reading {}'.format(reference_file))
+    image = SkyImage.read(reference_file)
+
+    image.data = np.zeros_like(image.data, dtype='int32')
+    image.fill_events(events)
 
     log.info('Writing {}'.format(out_file))
-    out_image.writeto(out_file, clobber=overwrite)
+    image.write(out_file, clobber=overwrite)

@@ -1,10 +1,12 @@
 # Licensed under a 3-clause BSD style license - see LICENSE.rst
 """
-Utility functions and classes that are used in many places
-or didn't fit anywhere else.
+Utility functions and classes used throughout Gammapy.
 
-You have to import sub-modules like `gammapy.utils.root` or
-`gammapy.utils.random` or `gammapy.utils.wcs`.
-Importing `gammapy.utils` directly is not useful.
+You have to import sub-modules of `gammapy.utils` directly,
+the `gammapy.utils` namespace is empty.
+
+Examples::
+
+    from gammapy.utils.modeling import Parameter
+    from gammapy.utils.nddata import NDDataArray
 """
-from .mpl_style import gammapy_mpl_style

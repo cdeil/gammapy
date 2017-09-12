@@ -2,6 +2,7 @@
 from __future__ import absolute_import, division, print_function, unicode_literals
 import sys
 import numpy as np
+import logging
 from astropy.io import fits
 from astropy.table import Table
 from astropy.utils import lazyproperty
@@ -12,6 +13,7 @@ __all__ = [
     'HDUIndexTable',
 ]
 
+log = logging.getLogger(__name__)
 
 class HDULocation(object):
     """HDU localisation and loading.
@@ -56,8 +58,7 @@ class HDULocation(object):
         return path
 
     def exists(self):
-        """Check if HDU exists.
-        """
+        """Check if HDU exists."""
         raise NotImplementedError
 
     def get_hdu(self):
@@ -99,8 +100,8 @@ class HDULocation(object):
             from ..background import EnergyOffsetArray
             return EnergyOffsetArray.read(filename, hdu=hdu_name, data_name='bkg')
         elif hdu_class == 'bkg_3d':
-            from ..background import Cube
-            return Cube.read(filename, hdu=hdu_name)
+            from ..background import FOVCube
+            return FOVCube.read(filename, hdu=hdu_name)
         else:
             raise ValueError('Invalid hdu_class: {}'.format(hdu_class))
 
@@ -173,9 +174,11 @@ class HDUIndexTable(Table):
             raise IndexError('No HDU found matching: OBS_ID = {}, HDU_TYPE = {}, HDU_CLASS = {}'
                              ''.format(obs_id, hdu_type, hdu_class))
         else:
-            # For now we just pick the first valid entry.
-            # TODO: should we emit a warning
             idx = idx[0]
+            log.warn('Found multiple HDU matching: OBS_ID = {}, HDU_TYPE = {}, HDU_CLASS = {}.'
+                     ''.format(obs_id, hdu_type, hdu_class) +
+                     ' Returning the first entry, which has HDU_TYPE = {} and HDU_CLASS = {}'
+                     ''.format(self[idx]['HDU_TYPE'], self[idx]['HDU_CLASS']))
 
         return self.location_info(idx)
 
@@ -222,20 +225,18 @@ class HDUIndexTable(Table):
         idx : list of int
             List of row indices matching the selection.
         """
-        # Working with the HDU_CLASS or HDU_TYPE column directly is difficult,
-        # because those are padded strings (sometimes left-padded, sometimes right-padded).
-        # Using a Python loop and cached lists of stripped string columns is easiest here.
-        idx_list = []
+        selection = self['OBS_ID'] == obs_id
 
-        for idx in range(len(self)):
-            if self['OBS_ID'][idx] == obs_id:
-                if hdu_class and self._hdu_class_stripped[idx] == hdu_class:
-                    idx_list.append(idx)
+        if hdu_class:
+            is_hdu_class = self._hdu_class_stripped == hdu_class
+            selection &= is_hdu_class
 
-                if hdu_type and self._hdu_type_stripped[idx] == hdu_type:
-                    idx_list.append(idx)
+        if hdu_type:
+            is_hdu_type = self._hdu_type_stripped == hdu_type
+            selection &= is_hdu_type
 
-        return idx_list
+        idx = np.where(selection)[0]
+        return list(idx)
 
     def location_info(self, idx):
         """Create `HDULocation` for a given row index."""
@@ -253,11 +254,11 @@ class HDUIndexTable(Table):
 
     @lazyproperty
     def _hdu_class_stripped(self):
-        return [_.strip() for _ in self['HDU_CLASS']]
+        return np.array([_.strip() for _ in self['HDU_CLASS']])
 
     @lazyproperty
     def _hdu_type_stripped(self):
-        return [_.strip() for _ in self['HDU_TYPE']]
+        return np.array([_.strip() for _ in self['HDU_TYPE']])
 
     @lazyproperty
     def obs_id_unique(self):

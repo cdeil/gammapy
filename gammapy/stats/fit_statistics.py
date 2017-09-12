@@ -8,7 +8,8 @@ from __future__ import absolute_import, division, print_function, unicode_litera
 import numpy as np
 
 __all__ = [
-    'cash', 'cstat', 'wstat', 'lstat', 'pgstat',
+    'cash', 'cstat', 'wstat', 'get_wstat_mu_bkg', 'get_wstat_gof_terms',
+    'lstat', 'pgstat',
     'chi2', 'chi2constvar', 'chi2datavar',
     'chi2gehrels', 'chi2modvar', 'chi2xspecvar',
 ]
@@ -107,10 +108,11 @@ def cstat(n_on, mu_on, n_on_min=N_ON_MIN):
     return stat
 
 
-def wstat(n_on, n_off, alpha, mu_sig, extra_terms=False):
+def wstat(n_on, n_off, alpha, mu_sig, mu_bkg=None, extra_terms=True):
     r"""W statistic, for Poisson data with Poisson background.
 
-    For a definition of WStat see :ref:`wstat`.
+    For a definition of WStat see :ref:`wstat`. If ``mu_bkg`` is not provided
+    it will be calculated according to the profile likelihood formula.
 
     Parameters
     ----------
@@ -122,9 +124,11 @@ def wstat(n_on, n_off, alpha, mu_sig, extra_terms=False):
         Exposure ratio between on and off region
     mu_sig : array_like
         Signal expected counts
+    mu_bkg : array_like, optional
+        Background expected counts
     extra_terms : bool, optional
         Add model independent terms to convert stat into goodness-of-fit
-        parameter
+        parameter, default: True
 
     Returns
     -------
@@ -144,48 +148,66 @@ def wstat(n_on, n_off, alpha, mu_sig, extra_terms=False):
     # t_b * m_b = mu_bkg
     # t_s / t_b = alpha
 
-    n_on = np.asanyarray(n_on, dtype=np.float64)
-    n_off = np.asanyarray(n_off, dtype=np.float64)
-    alpha = np.asanyarray(alpha, dtype=np.float64)
-    mu_sig = np.asanyarray(mu_sig, dtype=np.float64)
-   
-    mu_bkg = _get_wstat_background(n_on, n_off, alpha, mu_sig)
+    n_on = np.atleast_1d(np.asanyarray(n_on, dtype=np.float64))
+    n_off = np.atleast_1d(np.asanyarray(n_off, dtype=np.float64))
+    alpha = np.atleast_1d(np.asanyarray(alpha, dtype=np.float64))
+    mu_sig = np.atleast_1d(np.asanyarray(mu_sig, dtype=np.float64))
 
-    
-    term1 = mu_sig + (1 + alpha) * mu_bkg 
-    term2 = - n_on * np.log(mu_sig + alpha * mu_bkg)
-    term3 = - n_off * np.log(mu_bkg) 
-    
+    if mu_bkg is None:
+        mu_bkg = get_wstat_mu_bkg(n_on, n_off, alpha, mu_sig)
+
+    term1 = mu_sig + (1 + alpha) * mu_bkg
+
+    term2_ = - n_on * np.log(mu_sig + alpha * mu_bkg)
+    # Handle n_on == 0
+    condition = (n_on == 0)
+    term2 = np.where(condition, 0, term2_)
+
+    term3_ = - n_off * np.log(mu_bkg)
+    # Handle n_off == 0
+    condition = (n_off == 0)
+    term3 = np.where(condition, 0, term3_)
+
     stat = 2 * (term1 + term2 + term3)
 
     if extra_terms:
-        stat += _get_wstat_extra_terms(n_on, n_off)
+        stat += get_wstat_gof_terms(n_on, n_off)
 
     return stat
 
-def _get_wstat_background(n_on, n_off, alpha, mu_sig):
-    """Calculate nuisance parameter mu_bkg (profile likelihood)
+
+def get_wstat_mu_bkg(n_on, n_off, alpha, mu_sig):
+    """Calculate ``mu_bkg`` for wstat
+
+    see :ref:`wstat`.
     """
-    # Get mu_backgroud
+    n_on = np.atleast_1d(np.asanyarray(n_on, dtype=np.float64))
+    n_off = np.atleast_1d(np.asanyarray(n_off, dtype=np.float64))
+    alpha = np.atleast_1d(np.asanyarray(alpha, dtype=np.float64))
+    mu_sig = np.atleast_1d(np.asanyarray(mu_sig, dtype=np.float64))
+
+    # NOTE: Corner cases in the docs are all handled correcty by this formula
     C = alpha * (n_on + n_off) - (1 + alpha) * mu_sig
     D = np.sqrt(C ** 2 + 4 * alpha * (alpha + 1) * n_off * mu_sig)
+    mu_bkg = (C + D) / (2 * alpha * (alpha + 1))
 
-    # TODO : Investigate this
-    # For n_off = 0, mu_bkg = 0. Effect?
-    # temp_plus = (C + D) / (2 * alpha * (alpha + 1))
-    # temp_minus = (C - D) / (2 * alpha * (alpha + 1))
-    # mu_bkg = np.where(temp_plus > 0, temp_plus, temp_minus)
-    mu_bkg = (C + D)/ (2 * alpha * (alpha + 1))
     return mu_bkg
 
-def _get_wstat_extra_terms(n_on, n_off):
-    """Calculate additional term that can be added to wstat
 
-    see:
-    https://heasarc.gsfc.nasa.gov/xanadu/xspec/manual/XSappendixStatistics.html
+def get_wstat_gof_terms(n_on, n_off):
+    """Calculate goodness of fit terms for wstat
+
+    see :ref:`wstat`.
     """
-    term = - n_on*(1-np.log(n_on)) - n_off*(1-np.log(n_off))
+    term = np.zeros(len(n_on))
+    term1 = - n_on * (1 - np.log(n_on))
+    term2 = - n_off * (1 - np.log(n_off))
+
+    term += np.where(n_on == 0, 0, term1)
+    term += np.where(n_off == 0, 0, term2)
+
     return 2 * term
+
 
 def lstat():
     r"""L statistic, for Poisson data with Poisson background (Bayesian).

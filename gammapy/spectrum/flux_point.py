@@ -1,502 +1,992 @@
 # Licensed under a 3-clause BSD style license - see LICENSE.rst
-"""Differential and integral flux point computations."""
 from __future__ import absolute_import, division, print_function, unicode_literals
-import numpy as np
-from astropy.table import Table
-from astropy.units import Quantity, Unit
-from ..utils.energy import Energy, EnergyBounds
-from ..spectrum.powerlaw import power_law_flux
 import logging
+from collections import OrderedDict
+import numpy as np
+from astropy.table import Table, vstack
+from astropy import units as u
+from astropy.io.registry import IORegistryError
+from ..utils.scripts import make_path
+from ..utils.fits import table_from_row_data
+from ..utils.table import table_standardise_units_copy
+from .models import PowerLaw
+from .powerlaw import power_law_integral_flux
 
 __all__ = [
-    'DifferentialFluxPoints',
-    'IntegralFluxPoints',
-    'compute_differential_flux_points',
+    'FluxPoints',
+    # 'FluxPointProfiles',
+    'FluxPointEstimator',
+    'FluxPointFitter',
 ]
 
 log = logging.getLogger(__name__)
 
-class DifferentialFluxPoints(Table):
-    """Differential flux points table
+REQUIRED_COLUMNS = OrderedDict([
+    ('dnde', ['e_ref', 'dnde']),
+    ('e2dnde', ['e_ref', 'e2dnde']),
+    ('flux', ['e_min', 'e_max', 'flux']),
+    ('eflux', ['e_min', 'e_max', 'eflux']),
+])
 
-    Column names: ENERGY, ENERGY_ERR_HI, ENERGY_ERR_LO,
-    DIFF_FLUX, DIFF_FLUX_ERR_HI, DIFF_FLUX_ERR_LO
-    For a complete documentation see :ref:`gadf:flux-points`, for an usage
-    example see :ref:`flux-point-computation`.
+OPTIONAL_COLUMNS = OrderedDict([
+    ('dnde', ['dnde_err', 'dnde_errp', 'dnde_errn', 'dnde_ul', 'is_ul']),
+    ('e2dnde', ['e2dnde_err', 'e2dnde_errp', 'e2dnde_errn', 'e2dnde_ul', 'is_ul']),
+    ('flux', ['flux_err', 'flux_errp', 'flux_errn', 'flux_ul', 'is_ul']),
+    ('eflux', ['eflux_err', 'eflux_errp', 'eflux_errn', 'eflux_ul', 'is_ul']),
+])
 
-    Upper limits are stored as in the Fermi catalogs. I.e. the lower error is set
-    to `NaN`, while the upper error represents the 1 sigma upper limit.
+DEFAULT_UNIT = OrderedDict([
+    ('dnde', u.Unit('cm-2 s-1 TeV-1')),
+    ('e2dnde', u.Unit('erg cm-2 s-1')),
+    ('flux', u.Unit('cm-2 s-1')),
+    ('eflux', u.Unit('erg cm-2 s-1')),
+])
+
+
+class FluxPoints(object):
+    """Flux points container.
+
+    The supported formats are described here: :ref:`gadf:flux-points`
+
+    In summary, the following formats and minimum required columns are:
+
+    * Format ``dnde``: columns ``e_ref`` and ``dnde``
+    * Format ``e2dnde``: columns ``e_ref``, ``e2dnde``
+    * Format ``flux``: columns ``e_min``, ``e_max``, ``flux``
+    * Format ``eflux``: columns ``e_min``, ``e_max``, ``eflux``
+
+    Parameters
+    ----------
+    table : `~astropy.table.Table`
+        Table with flux point data
+
+    Attributes
+    ----------
+    table : `~astropy.table.Table`
+        Table with flux point data
+
+    Examples
+    --------
+    >>> from gammapy.spectrum import FluxPoints
+    >>> filename = '$GAMMAPY_EXTRA/test_datasets/spectrum/flux_points/flux_points.fits'
+    >>> flux_points = FluxPoints.read(filename)
+    >>> flux_points.plot()
     """
+
+    def __init__(self, table):
+        self.table = table_standardise_units_copy(table)
+        # validate that the table is a valid representation
+        # of the given flux point sed type
+        self._validate_table(self.table)
+
+    def __repr__(self):
+        fmt = '{}(sed_type="{}", n_points={})'
+        return fmt.format(self.__class__.__name__, self.sed_type, len(self.table))
+
     @classmethod
-    def compute(cls, model, obs_list, binning):
-        """Compute differential fluxpoints
-
-        The norm of the global model is fit to the
-        `~gammapy.spectrum.SpectrumObservationList` in the provided energy
-        binning and the differential flux is evaluated at the log bin center.
-
-        TODO : Add upper limit calculation
+    def read(cls, filename, **kwargs):
+        """Read flux points.
 
         Parameters
         ----------
-        model : `~gammapy.spectrum.models.SpectralModel`
-            Global model
-        obs_list : `~gammapy.spectrum.SpectrumObservationList`
-            Observations
-        binning : `~astropy.units.Quantity`
-            Energy binning, see
-            :func:`~gammapy.spectrum.utils.calculate_flux_point_binning` for a
-            method to get flux points with a minimum significance.
+        filename : str
+            Filename
+        kwargs : dict
+            Keyword arguments passed to `astropy.table.Table.read`.
         """
-        from gammapy.spectrum import SpectrumFit
+        filename = make_path(filename)
+        try:
+            table = Table.read(str(filename), **kwargs)
+        except IORegistryError:
+            kwargs.setdefault('format', 'ascii.ecsv')
+            table = Table.read(str(filename), **kwargs)
 
-        binning = EnergyBounds(binning)
-        low_bins = binning.lower_bounds
-        high_bins = binning.upper_bounds
+        if 'SED_TYPE' not in table.meta.keys():
+            sed_type = cls._guess_sed_type(table)
+            table.meta['SED_TYPE'] = sed_type
 
-        diff_flux = list()
-        diff_flux_err = list()
-        e_err_hi = list()
-        e_err_lo = list()
-        energy = list()
+        return cls(table=table)
 
-        from ..spectrum import models, powerlaw
-        from sherpa.models import PowLaw1D
-
-        if isinstance(model, models.PowerLaw):
-            temp = model.to_sherpa()
-            temp.gamma.freeze()
-            sherpa_models = [temp] * binning.nbins
-        else:
-            sherpa_models = [None] * binning.nbins
-
-        for low, high, sherpa_model in zip(low_bins, high_bins, sherpa_models):
-            log.info('Computing flux points in bin [{}, {}]'.format(low, high))
-
-            # Make PowerLaw approximation for higher order models
-            if sherpa_model is None:
-                flux_low = model(low)
-                flux_high = model(high)
-                index = powerlaw.power_law_g_from_points(e1=low, e2=high,
-                                                         f1=flux_low,
-                                                         f2=flux_high)
-
-                log.debug('Approximated power law index: {}'.format(index))
-                sherpa_model = PowLaw1D('powlaw1d.default')
-                sherpa_model.gamma = index
-                sherpa_model.gamma.freeze()
-                sherpa_model.ref = model.parameters.reference.to('keV')
-                sherpa_model.ampl = 1e-20
-
-            fit = SpectrumFit(obs_list, sherpa_model)
-
-            # If 'low' or 'high' fall onto a bin edge of the
-            # SpectrumObservation binning, numerical fluctuations can lead to
-            # the inclusion of unwanted bins
-            correction = 1e-5
-            fit.fit_range = ((1 + correction) * low, (1 - correction) * high)
-            fit.fit()
-            res = fit.global_result
-
-            bin_center = np.sqrt(low * high)
-            energy.append(bin_center)
-            e_err_hi.append(high - bin_center)
-            e_err_lo.append(bin_center - low)
-            diff_flux.append(res.model(bin_center).to('m-2 s-1 TeV-1'))
-            err = res.model_with_uncertainties(bin_center.to('TeV').value)
-            diff_flux_err.append(err.s * Unit('m-2 s-1 TeV-1'))
-
-        return cls.from_arrays(energy=energy,
-                               diff_flux=diff_flux,
-                               diff_flux_err_hi=diff_flux_err,
-                               diff_flux_err_lo=diff_flux_err,
-                               energy_err_hi=e_err_hi,
-                               energy_err_lo=e_err_lo)
-
-    @classmethod
-    def from_arrays(cls, energy, diff_flux, energy_err_hi=None,
-                    energy_err_lo=None, diff_flux_err_hi=None,
-                    diff_flux_err_lo=None):
-        """Create `~gammapy.spectrum.DifferentialFluxPoints` from numpy arrays"""
-        t = Table()
-        energy = Energy(energy)
-        diff_flux = Quantity(diff_flux)
-        if not diff_flux.unit.is_equivalent('TeV-1 cm-2 s-1'):
-            raise ValueError(
-                'Flux (unit {}) not a differential flux'.format(diff_flux.unit))
-
-        # Set errors to zero by default
-        def_f = np.zeros(len(energy)) * diff_flux.unit
-        def_e = np.zeros(len(energy)) * energy.unit
-        if energy_err_hi is None:
-            energy_err_hi = def_e
-        if energy_err_lo is None:
-            energy_err_lo = def_e
-        if diff_flux_err_hi is None:
-            diff_flux_err_hi = def_f
-        if diff_flux_err_lo is None:
-            diff_flux_err_lo = def_f
-
-        t['ENERGY'] = energy
-        t['ENERGY_ERR_HI'] = Quantity(energy_err_hi)
-        t['ENERGY_ERR_LO'] = Quantity(energy_err_lo)
-        t['DIFF_FLUX'] = diff_flux
-        t['DIFF_FLUX_ERR_HI'] = Quantity(diff_flux_err_hi)
-        t['DIFF_FLUX_ERR_LO'] = Quantity(diff_flux_err_lo)
-        return cls(t)
-
-    def plot(self, ax=None, energy_unit='TeV',
-             flux_unit='cm-2 s-1 TeV-1', energy_power=0, **kwargs):
-        """Plot flux points
-
-        kwargs are forwarded to :func:`~matplotlib.pyplot.errorbar`
+    def write(self, filename, **kwargs):
+        """Write flux points.
 
         Parameters
         ----------
-        ax : `~matplotlib.axes.Axes`, optional
-            Axis
+        filename : str
+            Filename
+        kwargs : dict
+            Keyword arguments passed to `astropy.table.Table.write`.
+        """
+        filename = make_path(filename)
+        try:
+            self.table.write(str(filename), **kwargs)
+        except IORegistryError:
+            kwargs.setdefault('format', 'ascii.ecsv')
+            self.table.write(str(filename), **kwargs)
+
+    @classmethod
+    def stack(cls, flux_points):
+        """Create flux points by stacking list of flux points.
+
+        The first `FluxPoints` object in the list is taken as a reference to infer
+        column names and units for the stacked object.
+
+        Parameters
+        ----------
+        flux_points : list of `FluxPoints`
+            List of flux points to stack.
+
+        Returns
+        -------
+        flux_points : `FluxPoints`
+            Flux points without upper limit points.
+        """
+        reference = flux_points[0].table
+
+        tables = []
+        for _ in flux_points:
+            table = _.table
+            for colname in reference.colnames:
+                column = reference[colname]
+                if column.unit:
+                    table[colname] = table[colname].quantity.to(column.unit)
+            tables.append(table[reference.colnames])
+
+        table_stacked = vstack(tables)
+        table_stacked.meta['SED_TYPE'] = reference.meta['SED_TYPE']
+
+        return cls(table_stacked)
+
+    def drop_ul(self):
+        """Drop upper limit flux points.
+
+        Returns
+        -------
+        flux_points : `FluxPoints`
+            Flux points with upper limit points removed.
+
+        Examples
+        --------
+
+        >>> from gammapy.spectrum import FluxPoints
+        >>> filename = '$GAMMAPY_EXTRA/test_datasets/spectrum/flux_points/flux_points.fits'
+        >>> flux_points = FluxPoints.read(filename)
+        >>> print(flux_points)
+        FluxPoints(sed_type="flux", n_points=24)
+        >>> print(flux_points.drop_ul())
+        FluxPoints(sed_type="flux", n_points=19)
+        """
+        table_drop_ul = self.table[~self._is_ul]
+        return self.__class__(table_drop_ul)
+
+    def to_sed_type(self, sed_type, method='log_center', model=None, pwl_approx=False):
+        """Convert to a different SED type (return new `FluxPoints`).
+
+        See: http://adsabs.harvard.edu/abs/1995NIMPA.355..541L for details
+        on the `'lafferty'` method.
+
+        Parameters
+        ----------
+        sed_type : {'dnde'}
+             SED type to convert to.
+        model : `~gammapy.spectrum.SpectralModel`
+            Spectral model assumption.  Note that the value of the amplitude parameter
+            does not matter. Still it is recommended to use something with the right
+            scale and units. E.g. `amplitude = 1e-12 * u.Unit('cm-2 s-1 TeV-1')`
+        method : {'lafferty', 'log_center', 'table'}
+            Flux points `e_ref` estimation method:
+
+                * `'laferty'` Lafferty & Wyatt model-based e_ref
+                * `'log_center'` log bin center e_ref
+                * `'table'` using column 'e_ref' from input flux_points
+        pwl_approx : bool
+            Use local power law appoximation at e_ref to compute differential flux
+            from the integral flux. This method is used by the Fermi-LAT catalogs.
+
+        Returns
+        -------
+        flux_points : `FluxPoints`
+            Flux points including differential quantity columns `dnde`
+            and `dnde_err` (optional), `dnde_ul` (optional).
+
+        Examples
+        --------
+        >>> from astropy import units as u
+        >>> from gammapy.spectrum import FluxPoints
+        >>> from gammapy.spectrum.models import PowerLaw
+        >>> filename = '$GAMMAPY_EXTRA/test_datasets/spectrum/flux_points/flux_points.fits'
+        >>> flux_points = FluxPoints.read(filename)
+        >>> model = PowerLaw(2.2 * u.Unit(''), 1e-12 * u.Unit('cm-2 s-1 TeV-1'), 1 * u.TeV)
+        >>> flux_points_dnde = flux_points.to_sed_type('dnde', model=model)
+        """
+        # TODO: implement other directions. Refactor!
+        if sed_type != 'dnde':
+            raise NotImplementedError
+
+        if model is None:
+            model = PowerLaw(
+                index=2 * u.Unit(''),
+                amplitude=1 * u.Unit('cm-2 s-1 TeV-1'),
+                reference=1 * u.TeV,
+            )
+
+        input_table = self.table.copy()
+
+        e_min, e_max = self.e_min, self.e_max
+
+        # Compute e_ref
+        if method == 'table':
+            e_ref = input_table['e_ref'].quantity
+        elif method == 'log_center':
+            e_ref = np.sqrt(e_min * e_max)
+        elif method == 'lafferty':
+            # set e_ref that it represents the mean dnde in the given energy bin
+            e_ref = self._e_ref_lafferty(model, e_min, e_max)
+        else:
+            raise ValueError('Invalid method: {}'.format(method))
+
+        flux = input_table['flux'].quantity
+        dnde = self._dnde_from_flux(flux, model, e_ref, e_min, e_max, pwl_approx)
+
+        # Add to result table
+        table = input_table.copy()
+        table['e_ref'] = e_ref
+        table['dnde'] = dnde
+
+        if 'flux_err' in table.colnames:
+            # TODO: implement better error handling, e.g. MC based method
+            table['dnde_err'] = dnde * table['flux_err'].quantity / flux
+
+        if 'flux_errn' in table.colnames:
+            table['dnde_errn'] = dnde * table['flux_errn'].quantity / flux
+            table['dnde_errp'] = dnde * table['flux_errp'].quantity / flux
+
+        if 'flux_ul' in table.colnames:
+            flux_ul = table['flux_ul'].quantity
+            dnde_ul = self._dnde_from_flux(flux_ul, model, e_ref, e_min, e_max, pwl_approx)
+            table['dnde_ul'] = dnde_ul
+
+        table.meta['SED_TYPE'] = 'dnde'
+        return FluxPoints(table)
+
+    @staticmethod
+    def _e_ref_lafferty(model, e_min, e_max):
+        """Helper for `to_sed_type`.
+
+        Compute e_ref that the value at e_ref corresponds
+        to the mean value between e_min and e_max.
+        """
+        flux = model.integral(e_min, e_max)
+        dnde_mean = flux / (e_max - e_min)
+        return model.inverse(dnde_mean)
+
+    @staticmethod
+    def _dnde_from_flux(flux, model, e_ref, e_min, e_max, pwl_approx):
+        """Helper for `to_sed_type`.
+
+        Compute dnde under the assumption that flux equals expected
+        flux from model.
+        """
+        dnde_model = model(e_ref)
+
+        if pwl_approx:
+            index = model.spectral_index(e_ref)
+            flux_model = power_law_integral_flux(f=dnde_model, g=index, e=e_ref,
+                                                 e1=e_min, e2=e_max)
+        else:
+            flux_model = model.integral(e_min, e_max, intervals=True)
+
+        return dnde_model * (flux / flux_model)
+
+    @property
+    def sed_type(self):
+        """SED type (str).
+
+        One of: {'dnde', 'e2dnde', 'flux', 'eflux'}
+        """
+        return self.table.meta['SED_TYPE']
+
+    @staticmethod
+    def _guess_sed_type(table):
+        """Guess SED type from table content."""
+        valid_sed_types = list(REQUIRED_COLUMNS.keys())
+        for sed_type in valid_sed_types:
+            required = set(REQUIRED_COLUMNS[sed_type])
+            if required.issubset(table.colnames):
+                return sed_type
+
+    @staticmethod
+    def _guess_sed_type_from_unit(unit):
+        """Guess SED type from unit."""
+        for sed_type, default_unit in DEFAULT_UNIT.items():
+            if unit.is_equivalent(default_unit):
+                return sed_type
+
+    @staticmethod
+    def _validate_table(table):
+        """Validate input table."""
+        # TODO: do we really want to error out on tables that don't have `SED_TYPE` in meta?
+        # If yes, then this needs to be documented in the docstring,
+        # and the workaround pointed out (to add the meta key before creating FluxPoints).
+        sed_type = table.meta['SED_TYPE']
+        required = set(REQUIRED_COLUMNS[sed_type])
+
+        if not required.issubset(table.colnames):
+            missing = required.difference(table.colnames)
+            raise ValueError("Missing columns for sed type '{}':"
+                             " {}".format(sed_type, missing))
+
+    def _get_y_energy_unit(self, y_unit):
+        """Get energy part of the given y unit."""
+        try:
+            return [_ for _ in y_unit.bases if _.physical_type == 'energy'][0]
+        except IndexError:
+            return u.Unit('TeV')
+
+    def get_energy_err(self, sed_type=None):
+        """Compute energy error for given sed type"""
+        # TODO: sed_type is not used
+        if sed_type is None:
+            sed_type = self.sed_type
+        try:
+            e_min = self.table['e_min'].quantity
+            e_max = self.table['e_max'].quantity
+            e_ref = self.e_ref
+            x_err = ((e_ref - e_min), (e_max - e_ref))
+        except KeyError:
+            x_err = None
+        return x_err
+
+    def get_flux_err(self, sed_type=None):
+        """Compute flux error for given sed type"""
+        if sed_type is None:
+            sed_type = self.sed_type
+        try:
+            # asymmetric error
+            y_errn = self.table[sed_type + '_errn'].quantity
+            y_errp = self.table[sed_type + '_errp'].quantity
+            y_err = (y_errn, y_errp)
+        except KeyError:
+            try:
+                # symmetric error
+                y_err = self.table[sed_type + '_err'].quantity
+                y_err = (y_err, y_err)
+            except KeyError:
+                # no error at all
+                y_err = None
+        return y_err
+
+    @property
+    def _is_ul(self):
+        try:
+            return self.table['is_ul'].data.astype('bool')
+        except KeyError:
+            return np.isnan(self.table[self.sed_type])
+
+    @property
+    def e_ref(self):
+        """Reference energy.
+
+        Defined by `e_ref` column in `FluxPoints.table` or computed as log
+        center, if `e_min` and `e_max` columns are present in `FluxPoints.table`.
+
+        Returns
+        -------
+        e_ref : `~astropy.units.Quantity`
+            Reference energy.
+        """
+        try:
+            return self.table['e_ref'].quantity
+        except KeyError:
+            return np.sqrt(self.e_min * self.e_max)
+
+    @property
+    def e_min(self):
+        """Lower bound of energy bin.
+
+        Defined by `e_min` column in `FluxPoints.table`.
+
+        Returns
+        -------
+        e_min : `~astropy.units.Quantity`
+            Lower bound of energy bin.
+        """
+        return self.table['e_min'].quantity
+
+    @property
+    def e_max(self):
+        """Upper bound of energy bin.
+
+        Defined by ``e_max`` column in ``table``.
+
+        Returns
+        -------
+        e_max : `~astropy.units.Quantity`
+            Upper bound of energy bin.
+        """
+        return self.table['e_max'].quantity
+
+    def plot(self, ax=None, sed_type=None, energy_unit='TeV', flux_unit=None,
+             energy_power=0, **kwargs):
+        """Plot flux points.
+
+        Parameters
+        ----------
+        ax : `~matplotlib.axes.Axes`
+            Axis object to plot on.
+        sed_type : ['dnde', 'flux', 'eflux']
+            Which sed type to plot.
         energy_unit : str, `~astropy.units.Unit`, optional
             Unit of the energy axis
         flux_unit : str, `~astropy.units.Unit`, optional
             Unit of the flux axis
         energy_power : int
-            Power of energy to multiply flux axis with
+            Power of energy to multiply y axis with
+        kwargs : dict
+            Keyword arguments passed to :func:`matplotlib.pyplot.errorbar`
 
         Returns
         -------
-        ax : `~matplotlib.axes.Axes`, optional
-            Axis
+        ax : `~matplotlib.axes.Axes`
+            Axis object
         """
         import matplotlib.pyplot as plt
 
-        kwargs.setdefault('fmt', 'o')
-        ax = plt.gca() if ax is None else ax
+        if ax is None:
+            ax = plt.gca()
 
-        energy = self['ENERGY'].quantity.to(energy_unit)
-        energy_hi = self['ENERGY_ERR_HI'].quantity.to(energy_unit)
-        energy_lo = self['ENERGY_ERR_LO'].quantity.to(energy_unit)
+        sed_type = sed_type or self.sed_type
+        y_unit = u.Unit(flux_unit or DEFAULT_UNIT[sed_type])
 
-        flux = self['DIFF_FLUX'].quantity.to(flux_unit)
+        y = self.table[sed_type].quantity.to(y_unit)
+        x = self.e_ref.to(energy_unit)
 
-        # lower flux error is stored with negative sign, account for that
-        flux_lo = np.abs(self['DIFF_FLUX_ERR_LO'].quantity.to(flux_unit))
-        flux_hi = self['DIFF_FLUX_ERR_HI'].quantity.to(flux_unit)
+        # get errors and ul
+        is_ul = self._is_ul
+        x_err_all = self.get_energy_err(sed_type)
+        y_err_all = self.get_flux_err(sed_type)
 
-        eunit = [_ for _ in flux.unit.bases if _.physical_type == 'energy'][0]
-        yunit = flux.unit * eunit ** energy_power
-        y = (flux * np.power(energy, energy_power)).to(yunit)
-        y_hi = (flux_hi * np.power(energy, energy_power)).to(yunit)
-        y_lo = (flux_lo * np.power(energy, energy_power)).to(yunit)
+        # handle energy power
+        e_unit = self._get_y_energy_unit(y_unit)
+        y_unit = y.unit * e_unit ** energy_power
+        y = (y * np.power(x, energy_power)).to(y_unit)
 
-        # plot flux points
-        is_ul = np.isnan(flux_lo).astype('bool')
-        yerr = (y_lo.value[~is_ul], y_hi.value[~is_ul])
-        xerr = (energy_lo.value[~is_ul], energy_hi.value[~is_ul])
+        y_err, x_err = None, None
 
-        kwargs.setdefault('marker', 'None')
-        ax.errorbar(energy.value[~is_ul], y.value[~is_ul],
-                    yerr=yerr, xerr=xerr, **kwargs)
+        if y_err_all:
+            y_errn = (y_err_all[0] * np.power(x, energy_power)).to(y_unit)
+            y_errp = (y_err_all[1] * np.power(x, energy_power)).to(y_unit)
+            y_err = (y_errn[~is_ul].to(y_unit).value,
+                     y_errp[~is_ul].to(y_unit).value)
 
-        # plot upper limit flux points
-        xerr = (energy_lo.value[is_ul], energy_hi.value[is_ul])
+        if x_err_all:
+            x_errn, x_errp = x_err_all
+            x_err = (x_errn[~is_ul].to(energy_unit).value,
+                     x_errp[~is_ul].to(energy_unit).value)
 
-        ul_kwargs = {'marker': 'v',
-                     'label': None}
+        # set flux points plotting defaults
+        kwargs.setdefault('marker', '+')
+        kwargs.setdefault('ls', 'None')
 
-        kwargs.setdefault('ms', 10)
-        kwargs.setdefault('mec', 'None')
-        kwargs.update(ul_kwargs)
+        ebar = ax.errorbar(x[~is_ul].value, y[~is_ul].value, yerr=y_err,
+                           xerr=x_err, **kwargs)
 
-        # UL are typically shown as 2 * sigma
-        ax.errorbar(energy.value[is_ul], 2 * y_hi.value[is_ul], xerr=xerr, **kwargs)
+        if is_ul.any():
+            if x_err_all:
+                x_errn, x_errp = x_err_all
+                x_err = (x_errn[is_ul].to(energy_unit).value,
+                         x_errp[is_ul].to(energy_unit).value)
 
-        ax.set_xlabel('Energy [{}]'.format(energy_unit))
-        if energy_power > 0:
-            ax.set_ylabel('E{0} * Flux [{1}]'.format(energy_power, yunit))
-        else:
-            ax.set_ylabel('Flux [{}]'.format(yunit))
-        ax.set_xscale("log", nonposx='clip')
-        ax.set_yscale("log", nonposy='clip')
+            y_ul = self.table[sed_type + '_ul'].quantity
+            y_ul = (y_ul * np.power(x, energy_power)).to(y_unit)
+
+            y_err = (0.5 * y_ul[is_ul].value, np.zeros_like(y_ul[is_ul].value))
+
+            kwargs.setdefault('c', ebar[0].get_color())
+
+            # pop label keyword to avoid that it appears twice in the legend
+            kwargs.pop('label', None)
+            ax.errorbar(x[is_ul].value, y_ul[is_ul].value, xerr=x_err, yerr=y_err,
+                        uplims=True, **kwargs)
+
+        ax.set_xscale('log', nonposx='clip')
+        ax.set_yscale('log', nonposy='clip')
+        ax.set_xlabel('Energy ({})'.format(energy_unit))
+        ax.set_ylabel('{} ({})'.format(self.sed_type, y_unit))
         return ax
 
 
-class IntegralFluxPoints(Table):
-    """Integral flux points table
+class FluxPointEstimator(object):
+    """Flux point estimator.
 
-    Column names: ENERGY_MIN, ENERGY_MAX, INT_FLUX, INT_FLUX_ERR_HI, INT_FLUX_ERR_LO
-    For a complete documentation see :ref:`gadf:flux-points`
+    Computes flux points for a given spectrum observation dataset
+    (a 1-dim on/off observation), energy binning and spectral model.
+
+    Parameters
+    ----------
+    obs : `~gammapy.spectrum.SpectrumObservation`
+        Spectrum observation
+    groups : `~gammapy.spectrum.SpectrumEnergyGroups`
+        Energy groups (usually output of `~gammapy.spectrum.SpectrumEnergyGroupMaker`)
+    model : `~gammapy.spectrum.models.SpectralModel`
+        Global model (usually output of `~gammapy.spectrum.SpectrumFit`)
     """
 
-    @classmethod
-    def from_arrays(cls, ebounds, int_flux, int_flux_err_hi=None,
-                    int_flux_err_lo=None):
-        """Create `~gammapy.spectrum.IntegralFluxPoints` from numpy arrays"""
-        t = Table()
-        ebounds = EnergyBounds(ebounds)
-        int_flux = Quantity(int_flux)
-        if not int_flux.unit.is_equivalent('cm-2 s-1'):
-            raise ValueError('Flux (unit {}) not an integrated flux'.format(int_flux.unit))
+    def __init__(self, obs, groups, model):
+        self.obs = obs
+        self.groups = groups
+        self.model = model
+        self.flux_points = None
 
-        # Set errors to zero by default
-        def_f = np.zeros(ebounds.nbins) * int_flux.unit
-        int_flux_err_hi = def_f if int_flux_err_hi is None else int_flux_err_hi
-        int_flux_err_lo = def_f if int_flux_err_lo is None else int_flux_err_lo
+    def __str__(self):
+        s = '{}:\n'.format(self.__class__.__name__)
+        s += str(self.obs) + '\n'
+        s += str(self.groups) + '\n'
+        s += str(self.model) + '\n'
+        return s
 
-        t['ENERGY_MIN'] = ebounds.lower_bounds
-        t['ENERGY_MAX'] = ebounds.upper_bounds
-        t['INT_FLUX'] = int_flux
-        t['INT_FLUX_ERR_HI'] = int_flux_err_hi
-        t['INT_FLUX_ERR_LO'] = int_flux_err_lo
+    def compute_points(self):
+        rows = []
+        for group in self.groups:
+            if group.bin_type != 'normal':
+                log.debug('Skipping energy group:\n{}'.format(group))
+                continue
 
-        t['INT_FLUX_ERR_HI_%'] = 100 * int_flux_err_hi / int_flux
-        t['INT_FLUX_ERR_LO_%'] = 100 * int_flux_err_lo / int_flux
-        return cls(t)
+            row = self.compute_flux_point(group)
+            rows.append(row)
 
-    @property
-    def ebounds(self):
-        """Energy bounds"""
-        return EnergyBounds.from_lower_and_upper_bounds(
-            self['ENERGY_MIN'], self['ENERGY_MAX'])
+        meta = OrderedDict([
+            ('method', 'TODO'),
+            ('SED_TYPE', 'dnde'),
+        ])
+        table = table_from_row_data(rows=rows, meta=meta)
+        self.flux_points = FluxPoints(table)
 
-    def to_differential_flux_points(self, x_method='lafferty',
-                                    y_method='power_law', model=None,
-                                    spectral_index=None):
-        """Create `~gammapy.spectrum.DifferentialFluxPoints`
+    def compute_flux_point(self, energy_group):
+        log.debug('Computing flux point for energy group:\n{}'.format(energy_group))
+        model = self.compute_approx_model(
+            global_model=self.model,
+            energy_range=energy_group.energy_range,
+        )
+        energy_ref = self.compute_energy_ref(energy_group)
 
-        see :func:`~gammapy.spectrum.compute_differential_flux_points`.
-        """
-        energy_min = self['ENERGY_MIN'].to('TeV').value
-        energy_max = self['ENERGY_MAX'].to('TeV').value
-        int_flux = self['INT_FLUX'].to('cm-2 s-1').value
-        # Use upper error as symmetric value
-        int_flux_err_hi = self['INT_FLUX_ERR_HI'].to('cm-2 s-1').value
-        int_flux_err_lo = self['INT_FLUX_ERR_LO'].to('cm-2 s-1').value
-
-        val = compute_differential_flux_points(
-            x_method=x_method,
-            y_method=y_method,
+        return self.fit_point(
             model=model,
-            spectral_index=spectral_index,
-            energy_min=energy_min,
-            energy_max=energy_max,
-            int_flux=int_flux,
-            int_flux_err_hi=int_flux_err_hi,
-            int_flux_err_lo=int_flux_err_lo,
+            energy_group=energy_group,
+            energy_ref=energy_ref,
         )
 
-        energy = val['ENERGY'] * Unit('TeV')
-        f = val['DIFF_FLUX'] * Unit('TeV-1 cm-2 s-1')
-        f_err_hi = val['DIFF_FLUX_ERR_HI'] * Unit('TeV-1 cm-2 s-1')
-        f_err_lo = val['DIFF_FLUX_ERR_LO'] * Unit('TeV-1 cm-2 s-1')
+    def compute_energy_ref(self, energy_group):
+        return energy_group.energy_range.log_center
 
-        energy_min = Quantity(self['ENERGY_MIN'])
-        energy_max = Quantity(self['ENERGY_MAX'])
+    @staticmethod
+    def compute_approx_model(global_model, energy_range):
+        """
+        Compute approximate model, to be used in the energy bin.
+        TODO: At the moment just the global model with fixed parameters is
+        returned
+        """
+        # binning = EnergyBounds(binning)
+        # low_bins = binning.lower_bounds
+        # high_bins = binning.upper_bounds
+        #
+        # from sherpa.models import PowLaw1D
+        #
+        # if isinstance(model, models.PowerLaw):
+        #     temp = model.to_sherpa()
+        #     temp.gamma.freeze()
+        #     sherpa_models = [temp] * binning.nbins
+        # else:
+        #     sherpa_models = [None] * binning.nbins
+        #
+        # for low, high, sherpa_model in zip(low_bins, high_bins, sherpa_models):
+        #     log.info('Computing flux points in bin [{}, {}]'.format(low, high))
+        #
+        #     # Make PowerLaw approximation for higher order models
+        #     if sherpa_model is None:
+        #         flux_low = model(low)
+        #         flux_high = model(high)
+        #         index = powerlaw.power_law_g_from_points(e1=low, e2=high,
+        #                                                  f1=flux_low,
+        #                                                  f2=flux_high)
+        #
+        #         log.debug('Approximated power law index: {}'.format(index))
+        #         sherpa_model = PowLaw1D('powlaw1d.default')
+        #         sherpa_model.gamma = index
+        #         sherpa_model.gamma.freeze()
+        #         sherpa_model.ref = model.parameters.reference.to('keV')
+        #         sherpa_model.ampl = 1e-20
+        # return PowerLaw(
+        #    index=u.Quantity(2, ''),
+        #    amplitude=u.Quantity(1, 'm-2 s-1 TeV-1'),
+        #    reference=u.Quantity(1, 'TeV'),
+        # )
+        approx_model = global_model.copy()
+        for par in approx_model.parameters.parameters:
+            if par.name != 'amplitude':
+                par.frozen = True
+        return approx_model
 
-        # assume symmetric errors
-        return DifferentialFluxPoints.from_arrays(
-            energy=energy,
-            energy_err_hi=energy_max - energy,
-            energy_err_lo=energy - energy_min,
-            diff_flux=f,
-            diff_flux_err_lo=f_err_lo,
-            diff_flux_err_hi=f_err_hi,
+    def compute_flux_point_ul(self, fit, best_fit, delta_ts=4, negative=False):
+        """
+        Compute upper limits for flux point values.
+
+
+        Parameters
+        ----------
+        fit : `SpectrumFit`
+            Instance of spectrum fit.
+        best_fit : `SpectrumFitResult`
+            Best fit result.
+        delta_ts : float (4)
+            Difference in log-likelihood for given confidence interval.
+            See Example below.
+        negative : bool
+            Compute limit in negative direction.
+
+
+        Examples
+        --------
+        To compute ~95% confidence upper limits (or 2 sigma) you can use:
+
+            from scipy.stats import chi2, norm
+
+            sigma = 2
+            cl = 1 - 2 * norm.sf(sigma) # using two sided p-value
+            delta_ts = chi2.isf(1 - cl, df=1)
+
+
+        Returns
+        -------
+        dnde_ul : `~astropy.units.Quantity`
+            Flux point upper limit.
+
+        """
+
+        from scipy.optimize import brentq
+
+        # this is a prototype for fast flux point upper limit
+        # calculation using brentq
+        stat_best_fit = best_fit.statval
+        amplitude = best_fit.model.parameters['amplitude'].value / 1E-12
+        amplitude_err = best_fit.model.parameters.error('amplitude') / 1E-12
+
+        if negative:
+            amplitude_max = amplitude
+            amplitude_min = amplitude_max - 1E3 * amplitude_err
+        else:
+            amplitude_max = amplitude + 1E3 * amplitude_err
+            amplitude_min = amplitude
+
+        def ts_diff(x):
+            fit.model.parameters['amplitude'].value = x * 1E-12
+            fit.predict_counts()
+            fit.calc_statval()
+            return (stat_best_fit + delta_ts) - fit.total_stat
+
+        try:
+            result = brentq(ts_diff, amplitude_min, amplitude_max,
+                            maxiter=100, rtol=1e-2)
+            return 1E-12 * result * fit.model.parameters['amplitude'].unit
+        except (RuntimeError, ValueError):
+            # Where the root finding fails NaN is set as amplitude
+            log.debug('Flux point upper limit computation failed.')
+            return np.nan * fit.model.parameters['amplitude'].unit
+
+    def compute_flux_point_sqrt_ts(self, fit, best_fit):
+        """
+        Compute sqrt(TS) for flux point.
+
+
+        Parameters
+        ----------
+        fit : `SpectrumFit`
+            Instance of spectrum fit.
+        best_fit : `SpectrumFitResult`
+            Best fit result.
+
+
+        Returns
+        -------
+        sqrt_ts : float
+            Sqrt(TS) for flux point.
+
+        """
+        amplitude = best_fit.model.parameters['amplitude'].value
+        stat_best_fit = best_fit.statval
+
+        fit.model.parameters['amplitude'].value = 0
+        fit.predict_counts()
+        fit.calc_statval()
+        stat_null = fit.total_stat
+
+        fit.model.parameters['amplitude'].value = amplitude
+        ts = np.abs(stat_null - stat_best_fit)
+        return np.sign(amplitude) * np.sqrt(ts)
+
+    def fit_point(self, model, energy_group, energy_ref, sqrt_ts_threshold=1):
+        from .fit import SpectrumFit
+
+        # Set reference and remove min amplitude
+        model.parameters['reference'].value = energy_ref.to('TeV').value
+
+        fit = SpectrumFit(self.obs, model)
+        erange = energy_group.energy_range
+
+        # TODO: Notice channels contained in energy_group
+        fit.fit_range = erange.min, erange.max
+
+        log.debug(
+            'Calling Sherpa fit for flux point '
+            ' in energy range:\n{}'.format(fit)
         )
 
+        fit.fit()
+        fit.est_errors()
 
-def compute_differential_flux_points(x_method='lafferty', y_method='power_law',
-                                     table=None, model=None,
-                                     spectral_index=None, energy_min=None,
-                                     energy_max=None, int_flux=None,
-                                     int_flux_err_hi=None, int_flux_err_lo=None):
-    """Creates differential flux points table from integral flux points table.
+        # First result contain correct model
+        res = fit.result[0]
+
+        e_max = energy_group.energy_range.max
+        e_min = energy_group.energy_range.min
+        dnde, dnde_err = res.model.evaluate_error(energy_ref)
+        sqrt_ts = self.compute_flux_point_sqrt_ts(fit, best_fit=res)
+
+        dnde_ul = self.compute_flux_point_ul(fit, best_fit=res)
+        dnde_errp = self.compute_flux_point_ul(fit, best_fit=res, delta_ts=1.) - dnde
+        dnde_errn = dnde - self.compute_flux_point_ul(fit, best_fit=res, delta_ts=1., negative=True)
+
+        return OrderedDict([
+            ('e_ref', energy_ref),
+            ('e_min', e_min),
+            ('e_max', e_max),
+            ('dnde', dnde.to(DEFAULT_UNIT['dnde'])),
+            ('dnde_err', dnde_err.to(DEFAULT_UNIT['dnde'])),
+            ('dnde_ul', dnde_ul.to(DEFAULT_UNIT['dnde'])),
+            ('is_ul', sqrt_ts < sqrt_ts_threshold),
+            ('sqrt_ts', sqrt_ts),
+            ('dnde_errp', dnde_errp),
+            ('dnde_errn', dnde_errn)
+        ])
+
+
+class FluxPointProfiles(object):
+    """Flux point likelihood profiles.
+
+    See :ref:`gadf:likelihood_sed`.
+
+    TODO: merge this class with the classes in ``fermipy/castro.py``,
+    which are much more advanced / feature complete.
+    This is just a temp solution because we don't have time for that.
 
     Parameters
     ----------
     table : `~astropy.table.Table`
-        Integral flux data table in energy bins, including columns
-        'ENERGY_MIN', 'ENERGY_MAX', 'INT_FLUX', 'INT_FLUX_ERR'
-    energy_min : float, array_like
-        If table not defined, minimum energy of bin(s) may be input
-        directly as either a float or array.
-    energy_max : float, array_like
-        If table not defined, maximum energy of bin(s) input directly.
-    int_flux : float, array_like
-        If table not defined, integral flux in bin(s) input directly. If array,
-        energy_min, energy_max must be either arrays of the same shape
-        (for differing energy bins) or floats (for the same energy bin).
-    int_flux_err_hi : float, array_like
-        Type must be the same as for int_flux
-    int_flux_err_lo : float, array_like
-        Type must be the same as for int_flux
-    x_method : {'lafferty', 'log_center', 'table'}
-        Flux point energy computation method; either Lafferty & Wyatt
-        model-based positioning, log bin center positioning
-        or user-defined `~astropy.table.Table` positioning
-        using column heading ['ENERGY']
-    y_method : {'power_law', 'model'}
-        Flux computation method assuming PowerLaw or user defined model function
-    model : callable
-        User-defined model function
-    spectral_index : float, array_like
-        Spectral index if default power law model is used. Either a float
-        or array_like (in which case, energy_min, energy_max and int_flux
-        must be floats to avoid ambiguity)
-
-    Returns
-    -------
-    differential_flux_table : `~astropy.table.Table`
-        Input table with appended columns 'ENERGY', 'DIFF_FLUX', 'DIFF_FLUX_ERR'
-
-    Notes
-    -----
-    For usage, see this tutorial: :ref:`tutorials-flux_point`.
+        Table holding the data
     """
-    # Use input values if not initially provided with a table
-    # and broadcast quantities to arrays if required
-    if table is None:
-        spectral_index = np.array(spectral_index).reshape(np.array(spectral_index).size, )
-        energy_min = np.array(energy_min).reshape(np.array(energy_min).size, )
-        energy_max = np.array(energy_max).reshape(np.array(energy_max).size, )
-        int_flux = np.array(int_flux).reshape(np.array(int_flux).size, )
-        try:
-            # TODO: unresolved reference `int_flux_err`
-            # and too broad except clause.
-            # This function is spaghetti code ... needs to be refactored!
-            int_flux_err = np.array(int_flux_err).reshape(np.array(int_flux_err).size, )
-        except:
-            pass
-        # TODO: Can a better implementation be found here?
-        lengths = dict(SPECTRAL_INDEX=len(spectral_index),
-                       ENERGY_MIN=len(energy_min),
-                       ENERGY_MAX=len(energy_max),
-                       FLUX=len(int_flux))
-        max_length = np.array(list(lengths.values())).max()
-        int_flux = np.array(int_flux) * np.ones(max_length)
-        spectral_index = np.array(spectral_index) * np.ones(max_length)
-        energy_min = np.array(energy_min) * np.ones(max_length)
-        energy_max = np.array(energy_max) * np.ones(max_length)
-        try:
-            int_flux_err = np.array(int_flux_err) * np.ones(max_length)
-        except:
-            pass
-    # Otherwise use the table provided
-    else:
-        energy_min = np.asanyarray(table['ENERGY_MIN'])
-        energy_max = np.asanyarray(table['ENERGY_MAX'])
-        int_flux = np.asanyarray(table['INT_FLUX'])
-        try:
-            int_flux_err_hi = np.asanyarray(table['INT_FLUX_ERR_HI'])
-            int_flux_err_lo = np.asanyarray(table['INT_FLUX_ERR_LO'])
-        except:
-            pass
 
-    # Compute x point
-    if x_method == 'table':
-        # This is only called if the provided table includes energies
-        energy = np.array(table['ENERGY'])
-    elif x_method == 'log_center':
-        from scipy.stats import gmean
-        energy = np.array(gmean((energy_min, energy_max)))
-    elif x_method == 'lafferty':
-        if y_method == 'power_law':
-            # Uses analytical implementation available for the power law case
-            energy = _energy_lafferty_power_law(energy_min, energy_max,
-                                                spectral_index)
+    def __init__(self, table):
+        self.table = table
+
+    @classmethod
+    def read(cls, filename, **kwargs):
+        """Read from file."""
+        filename = make_path(filename)
+        table = Table.read(str(filename), **kwargs)
+        return cls(table=table)
+
+    def plot(self, ax):
+        # TODO: copy code from fermipy, don't start from scratch!
+        raise NotImplementedError
+
+
+def chi2_flux_points(flux_points, gp_model):
+    """
+    Chi2 statistics for a list of flux points and model.
+    """
+    model = gp_model(flux_points.e_ref)
+    data = flux_points.table['dnde'].quantity
+    data_err = flux_points.table['dnde_err'].quantity
+    stat_per_bin = ((data - model) / data_err).value ** 2
+    return np.nansum(stat_per_bin), stat_per_bin
+
+
+def chi2_flux_points_assym(flux_points, gp_model):
+    """
+    Assymetric chi2 statistics for a list of flux points and model.
+    """
+    model = gp_model(flux_points.e_ref)
+    data = flux_points.table['dnde'].quantity
+
+    data_errp = flux_points.table['dnde_errp'].quantity
+    data_errn = flux_points.table['dnde_errn'].quantity
+
+    data_err = np.where(model > data, data_errp, data_errn)
+    stat_per_bin = ((data - model) / data_err).value ** 2
+    return np.nansum(stat_per_bin), stat_per_bin
+
+
+class FluxPointFitter(object):
+    """
+    Fit a set of flux points with a parametric model.
+
+    Parameters
+    ----------
+    optimizer : {'simplex', 'moncar', 'gridsearch'}
+        Select optimizer
+    error_estimator : {'covar'}
+        Select error estimator
+    ul_handling : {'ignore'}
+        How to handle flux point upper limits in the fit
+
+    Examples
+    --------
+
+    Load flux points from file and fit with a power-law model::
+
+        from astropy import units as u
+        from gammapy.spectrum import FluxPoints, FluxPointFitter
+        from gammapy.spectrum.models import PowerLaw
+
+        filename = '$GAMMAPY_EXTRA/test_datasets/spectrum/flux_points/diff_flux_points.fits'
+        flux_points = FluxPoints.read(filename)
+
+        model = PowerLaw(
+            index=2. * u.Unit(''),
+            amplitude=1e-12 * u.Unit('cm-2 s-1 TeV-1'),
+            reference=1. * u.TeV,
+        )
+
+        fitter = FluxPointFitter()
+        result = fitter.run(flux_points, model)
+        print(result['best_fit_model'])
+    """
+
+    def __init__(self, stat='chi2', optimizer='simplex', error_estimator='covar',
+                 ul_handling='ignore'):
+        if stat == 'chi2':
+            self.stat = chi2_flux_points
+        elif stat == 'chi2assym':
+            self.stat = chi2_flux_points_assym
         else:
-            energy = np.array(_x_lafferty(energy_min,
-                                          energy_max, model))
-    else:
-        raise ValueError('Invalid x_method: {0}'.format(x_method))
+            raise ValueError("'{stat}' is not a valid fit statistic, please choose"
+                             " either 'chi2' or 'chi2assym'")
 
-    # Compute y point
-    if y_method == 'power_law':
-        g = -1 * np.abs(spectral_index)
-        diff_flux = power_law_flux(int_flux, g, energy, energy_min, energy_max)
-    elif y_method == 'model':
-        diff_flux = _ydiff_excess_equals_expected(int_flux, energy_min,
-                                                  energy_max, energy, model)
-    else:
-        raise ValueError('Invalid y_method: {0}'.format(y_method))
+        if ul_handling != 'ignore':
+            raise NotImplementedError('No handling of upper limits implemented.')
 
-    # Add to table
-    table = Table()
-    table['ENERGY'] = energy
-    table['DIFF_FLUX'] = diff_flux
+        self.parameters = OrderedDict([
+            ('optimizer', optimizer),
+            ('error_estimator', error_estimator),
+            ('ul_handling', ul_handling),
+        ])
 
-    # Error processing if required
-    try:
-        # TODO: more rigorous implementation of error propagation should be implemented
-        # I.e. based on MC simulation rather than gaussian error assumption
-        err_hi = int_flux_err_hi / int_flux
-        diff_flux_err_hi = err_hi * diff_flux
-        table['DIFF_FLUX_ERR_HI'] = diff_flux_err_hi
+    def _setup_sherpa_fit(self, data, model):
+        """Fit flux point using sherpa"""
+        from sherpa.fit import Fit
+        from sherpa.data import DataSimulFit
+        from ..utils.sherpa import (SherpaDataWrapper, SherpaStatWrapper,
+                                    SherpaModelWrapper, SHERPA_OPTMETHODS)
 
-        err_lo = int_flux_err_lo / int_flux
-        diff_flux_err_lo = err_lo * diff_flux
-        table['DIFF_FLUX_ERR_LO'] = diff_flux_err_lo
-    except:
-        pass
+        optimizer = self.parameters['optimizer']
 
-    table.meta['spectral_index'] = spectral_index
-    table.meta['spectral_index_description'] = "Spectral index assumed in the DIFF_FLUX computation"
-    return table
+        if data.sed_type == 'dnde':
+            data = SherpaDataWrapper(data)
+        else:
+            raise NotImplementedError('Only fitting of differential flux points data '
+                                      'is supported.')
 
+        stat = SherpaStatWrapper(self.stat)
+        data = DataSimulFit(name='GPFluxPoints', datasets=[data])
+        method = SHERPA_OPTMETHODS[optimizer]
+        models = SherpaModelWrapper(model)
+        return Fit(data=data, model=models, stat=stat, method=method)
 
-def _x_lafferty(xmin, xmax, function):
-    """The Lafferty & Wyatt method to compute X.
+    def fit(self, data, model):
+        """
+        Fit given model to data.
 
-    Pass in a function and bin bounds x_min and x_max i.e. for energy
-    See: Lafferty & Wyatt, Nucl. Instr. and Meth. in Phys. Res. A 355(1995) 541-547
-    See: http://nbviewer.ipython.org/gist/cdeil/bdab5f236640ef52f736
-    """
-    from scipy.optimize import brentq
-    from scipy import integrate
+        Parameters
+        ----------
+        model : `~gammapy.spectrum.models.SpectralModel`
+            Spectral model (with fit start parameters)
 
-    indices = np.arange(len(xmin))
+        Returns
+        -------
+        best_fit_model : `~gammapy.spectrum.models.SpectralModel`
+            Best fit model
+        """
+        p = self.parameters
+        model = model.copy()
 
-    x_points = []
-    for index in indices:
-        deltax = xmax[index] - xmin[index]
-        I = integrate.quad(function, xmin[index], xmax[index], args=())
-        F = (I[0] / deltax)
+        if p['optimizer'] in ['simplex', 'moncar', 'gridsearch', 'levmar']:
+            sherpa_fitter = self._setup_sherpa_fit(data, model)
+            sherpa_fitter.fit()
+        else:
+            raise ValueError('Not a valid optimizer')
 
-        def g(x):
-            return function(x) - F
+        return model
 
-        x_point = brentq(g, xmin[index], xmax[index])
-        x_points.append(x_point)
-    return x_points
+    def statval(self, data, model):
+        """
+        Compute statval for given model and data.
 
+        Parameters
+        ----------
+        model : `~gammapy.spectrum.models.SpectralModel`
+            Spectral model
+        """
+        return self.stat(data, model)
 
-def _ydiff_excess_equals_expected(yint, xmin, xmax, x, model):
-    """The ExcessEqualsExpected method to compute Y (differential).
+    def dof(self, data, model):
+        """
+        Degrees of freedom.
 
-    y / yint = y_model / yint_model"""
-    yint_model = _integrate(xmin, xmax, model)
-    y_model = model(x)
-    return y_model * (yint / yint_model)
+        Parameters
+        ----------
+        model : `~gammapy.spectrum.models.SpectralModel`
+            Spectral model
+        """
+        m = len(model.parameters.free)
+        n = len(data.table)
+        return n - m
 
+    def estimate_errors(self, data, model):
+        """
+        Estimate errors on best fit parameters.
+        """
+        model = model.copy()
+        sherpa_fitter = self._setup_sherpa_fit(data, model)
+        result = sherpa_fitter.est_errors()
+        covariance = result.extra_output
+        covar_axis = model.parameters.free
+        model.parameters.set_parameter_covariance(covariance, covar_axis)
+        return model
 
-def _integrate(xmin, xmax, function, segments=1e3):
-    """Integrates method function using the trapezium rule between xmin and xmax.
-    """
-    indices = np.arange(len(xmin))
-    y_values = []
-    for index in indices:
-        x_vals = np.arange(xmin[index], xmax[index], 1.0 / segments)
-        y_vals = function(x_vals)
-        # Division by number of segments required for correct normalization
-        y_values.append(np.trapz(y_vals) / segments)
-    return y_values
+    def run(self, data, model):
+        """
+        Run all fitting adn extra information steps.
 
+        Parameters
+        ----------
+        data : list of `~gammapy.spectrum.FluxPoints`
+            Flux points.
+        model : `~gammapy.spectrum.models.SpectralModel`
+            Spectral model
 
-def _energy_lafferty_power_law(energy_min, energy_max, spectral_index):
-    """Analytical case for determining lafferty x-position for power law case.
-    """
-    # Cannot call into gammapy.powerlaw as implementation is different
-    # due to different reference energies
-    term0 = 1. - spectral_index
-    term1 = energy_max - energy_min
-    term2 = 1. / term0
-    flux_lw = term2 / term1 * (energy_max ** term0 - energy_min ** term0)
-    return np.exp(-np.log(flux_lw) / np.abs(spectral_index))
+        Returns
+        -------
+        result : `~collections.OrderedDict`
+            Dictionary with fit results and debug output.
+        """
+        best_fit_model = self.fit(data, model)
+        best_fit_model = self.estimate_errors(data, best_fit_model)
+        dof = self.dof(data, best_fit_model)
+        statval = self.statval(data, best_fit_model)[0]
+
+        return OrderedDict([
+            ('best-fit-model', best_fit_model),
+            ('dof', int(dof)),
+            ('statval', float(statval)),
+            ('statval/dof', float(statval / dof)),
+        ])

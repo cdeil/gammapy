@@ -36,18 +36,18 @@ def xspec_wstat(t_s, t_b, m, S, B):
     if S == 0:
         W = t_s * m - B * log(t_b / t)
     elif B == 0:
-        if M < S / t_s:
+        if m < S / t:
             W = -t_b * m - S * log(t_s / t)
         else:
-            temp = log(S) - log(t * m) - 1
+            temp = log(S) - log(t_s * m) - 1
             W = t_s * m + S * temp
     else:
         d = xspec_wstat_d(t_s, t_b, m, S, B)
         f = xspec_wstat_f(S, B, t_s, t_b, m, d)
         term1 = t_s * m + t * f - S * log(t_s * m + t_s * f)
         term2 = -B * log(t_b * f) - S * (1 - log(S)) - B * (1 - log(B))
-        W = 2 * (term1 + term2)
-    return W
+        W = term1 + term2
+    return 2 * W
 
 def xspec_wstat_limit(t_s, t_b, m, f, S, B):
     term1 = S - t_s * m - t_s * f

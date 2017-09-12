@@ -3,13 +3,13 @@ from __future__ import absolute_import, division, print_function, unicode_litera
 import logging
 from ..utils.scripts import get_parser
 
-__all__ = ['image_model_sherpa']
+__all__ = ['run_image_model_sherpa']
 
 log = logging.getLogger(__name__)
 
 
 def image_model_sherpa_main(args=None):
-    parser = get_parser(image_model_sherpa)
+    parser = get_parser(run_image_model_sherpa)
     parser.add_argument('--exposure', type=str, default='exposure.fits',
                         help='Exposure FITS file name')
     parser.add_argument('--psf', type=str, default='psf.json',
@@ -22,14 +22,14 @@ def image_model_sherpa_main(args=None):
     parser.add_argument('--overwrite', action='store_true',
                         help='Overwrite existing output file?')
     args = parser.parse_args(args)
-    image_model_sherpa(**vars(args))
+    run_image_model_sherpa(**vars(args))
 
 
-def image_model_sherpa(exposure,
-                       psf,
-                       sources,
-                       model_image,
-                       overwrite):
+def run_image_model_sherpa(exposure,
+                           psf,
+                           sources,
+                           model_image,
+                           overwrite):
     """Compute source model image with Sherpa.
 
     Inputs:
@@ -43,27 +43,27 @@ def image_model_sherpa(exposure,
     * Source model flux image (FITS file)
     * Source model excess image (FITS file)
     """
-    import sherpa.astro.ui as sau  # @UnresolvedImport
-    from ..morphology.psf import Sherpa
-    from ..morphology.utils import read_json
+    import sherpa.astro.ui as sau
+    from ..image.models.psf import Sherpa
+    from ..image.models.utils import read_json
 
-    log.info('Reading exposure: {0}'.format(exposure))
+    log.info('Reading exposure: {}'.format(exposure))
     # Note: We don't really need the exposure as data,
     # but this is a simple way to init the dataspace to the correct shape
     sau.load_data(exposure)
     sau.load_table_model('exposure', exposure)
 
-    log.info('Reading PSF: {0}'.format(psf))
+    log.info('Reading PSF: {}'.format(psf))
     Sherpa(psf).set()
 
-    log.info('Reading sources: {0}'.format(sources))
+    log.info('Reading sources: {}'.format(sources))
     read_json(sources, sau.set_source)
 
     name = sau.get_source().name
     full_model = 'exposure * psf({})'.format(name)
     sau.set_full_model(full_model)
 
-    log.info('Computing and writing model_image: {0}'.format(model_image))
+    log.info('Computing and writing model_image: {}'.format(model_image))
     sau.save_model(model_image, clobber=overwrite)
     sau.clean()
     sau.delete_psf()

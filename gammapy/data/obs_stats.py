@@ -1,13 +1,12 @@
 # Licensed under a 3-clause BSD style license - see LICENSE.rst
 from __future__ import absolute_import, division, print_function, unicode_literals
-import astropy.units as u
+from collections import OrderedDict
 import numpy as np
-from ..stats import Stats
-from ..stats import significance_on_off
+import astropy.units as u
+from ..stats import Stats, significance_on_off
 
 __all__ = [
     'ObservationStats',
-    'ObservationStatsList',
 ]
 
 
@@ -28,7 +27,7 @@ class ObservationStats(Stats):
     a_off : float
         Relative background exposure of the off region
     obs_id : int
-        Id of the obervation
+        ID of the observation
     livetime : float
         Livetime of the observation
     alpha : float
@@ -57,23 +56,18 @@ class ObservationStats(Stats):
         self.bg_rate = bg_rate or self.alpha_obs * n_off / livetime
 
     @classmethod
-    def from_target(cls, obs, target, bg_estimate):
-        """
-        Auxiliary constructor from an observation, a target, and a background
-        estimate
+    def from_obs(cls, obs, bg_estimate):
+        """Create from `~gammapy.data.DataStoreObservation`.
 
         Parameters
         ----------
         obs : `~gammapy.data.DataStoreObservation`
             IACT data store observation
-        target : `~gammapy.data.Target`
-            Target
         bg_estimate : `~gammapy.background.BackgroundEstimate`
             Background estimate
         """
-        # TODO: add as property to DataStoreObservation
-        n_on = cls._get_on_events(obs, target)
-        n_off = len(bg_estimate.off_events)
+        n_on = len(bg_estimate.on_events.table)
+        n_off = len(bg_estimate.off_events.table)
         a_on = bg_estimate.a_on
         a_off = bg_estimate.a_off
 
@@ -96,37 +90,29 @@ class ObservationStats(Stats):
 
     @property
     def alpha(self):
-        """Override member function from `~gammapy.stats.Stats`
+        """Alpha (on / off exposure ratio)
+
+        Override member function from `~gammapy.stats.Stats`
         to take into account weighted alpha by number of Off events
         """
         return self.alpha_obs
 
     @property
     def sigma(self):
-        """Li-Ma significance for observation statistics (`float`)
+        """Li-Ma significance for observation statistics (`float`).
         """
         sigma = significance_on_off(
             self.n_on, self.n_off, self.alpha, method='lima')
         return sigma
 
-    @staticmethod
-    def _get_on_events(obs, target):
-        """Number of ON events in the region of interest (`int`)
-        """
-        idx = target.on_region.contains(obs.events.radec)
-        on_events = obs.events[idx]
-        return len(on_events)
-
     @classmethod
     def stack(cls, stats_list):
-        """Stack statistics from a list of
-        `~gammapy.data.ObservationStats` and returns a new instance
-        of `~gammapy.data.ObservationStats`
+        """Stack (concatenate) list of `~gammapy.data.ObservationStats`.
 
         Parameters
         ----------
         stats_list : list
-            List of observation statistics `~gammapy.data.ObservationStats`
+            List of `~gammapy.data.ObservationStats`
 
         Returns
         -------
@@ -139,7 +125,7 @@ class ObservationStats(Stats):
         a_on_backup = 0
         a_off = 0
         a_off_backup = 0
-        obs_id = list()
+        obs_id = []
         livetime = 0
         alpha = 0
         alpha_backup = 0
@@ -170,11 +156,10 @@ class ObservationStats(Stats):
             a_off /= n_off
             alpha /= n_off
 
-
         gamma_rate /= livetime.to(u.min)
         bg_rate /= livetime.to(u.min)
 
-        total_stats = cls(
+        return cls(
             n_on=n_on,
             n_off=n_off,
             a_on=a_on,
@@ -185,20 +170,32 @@ class ObservationStats(Stats):
             gamma_rate=gamma_rate,
             bg_rate=bg_rate
         )
-        return total_stats
 
-    def __add__(self, other):
-        """Add statistics from two observations
-        and returns new instance of `~gammapy.data.ObservationStats`
+    def to_dict(self):
+        """Data as an `~collections.OrderedDict`.
+
+        This is useful for serialisation or putting the info in a table.
         """
-        return ObservationStats.stack(self, other)
+        data = OrderedDict()
+        data['obs_id'] = self.obs_id
+        data['livetime'] = self.livetime
+        data['n_on'] = self.n_on
+        data['n_off'] = self.n_off
+        data['a_on'] = self.a_on
+        data['a_off'] = self.a_off
+        data['alpha'] = self.alpha
+        data['background'] = self.background
+        data['excess'] = self.excess
+        data['sigma'] = self.sigma
+        data['gamma_rate'] = self.gamma_rate
+        data['bg_rate'] = self.bg_rate
+        return data
 
     def __str__(self):
-        """Observation statistics report (`str`)
-        """
+        """Observation statistics report (`str`)."""
         ss = '*** Observation summary report ***\n'
         if type(self.obs_id) is list:
-            obs_str = '[{0}-{1}]'.format(self.obs_id[0], self.obs_id[-1])
+            obs_str = '[{}-{}]'.format(self.obs_id[0], self.obs_id[-1])
         else:
             obs_str = '{}'.format(self.obs_id)
         ss += 'Observation Id: {}\n'.format(obs_str)
@@ -215,8 +212,3 @@ class ObservationStats(Stats):
         ss += 'Sigma: {:.2f}\n'.format(self.sigma)
 
         return ss
-
-
-class ObservationStatsList(list):
-    """List of `~gammapy.data.ObservationStats`
-    """

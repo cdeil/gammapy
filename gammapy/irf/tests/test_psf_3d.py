@@ -6,44 +6,48 @@ from astropy.units import Quantity
 from astropy.coordinates import Angle
 from ...utils.energy import Energy
 from ...utils.testing import requires_dependency, requires_data
-from ...datasets import gammapy_extra
+from ...utils.scripts import make_path
 from ...irf import PSF3D
 
 
+@requires_data('gammapy-extra')
 @requires_dependency('scipy')
-@requires_data('gammapy-extra')
-def test_PSF3D_read():
-    filename = str(gammapy_extra.dir) + '/test_datasets/psf_table_023523.fits.gz'
-    psf_table = PSF3D.read(filename)
-    table = Table.read(filename, 'PSF_2D_TABLE')
-    elo = Energy(table["ENERG_LO"].squeeze(), unit=table["ENERG_LO"].unit)
-    ehi = Energy(table["ENERG_HI"].squeeze(), unit=table["ENERG_HI"].unit)
-    offlo = Angle(table["THETA_LO"].squeeze(), unit=table["THETA_LO"].unit)
-    offhi = Angle(table["THETA_HI"].squeeze(), unit=table["THETA_HI"].unit)
-    radlo = Angle(table["RAD_LO"].squeeze(), unit=table["RAD_LO"].unit)
-    radhi = Angle(table["RAD_HI"].squeeze(), unit=table["RAD_HI"].unit)
-    rpsf = Quantity(table["RPSF"].squeeze(), unit=table["RPSF"].unit)
+class TestPSF3D:
+    def setup(self):
+        filename = '$GAMMAPY_EXTRA/test_datasets/psf_table_023523.fits.gz'
+        self.psf = PSF3D.read(filename)
+        filename = str(make_path(filename))
+        self.table = Table.read(filename, 'PSF_2D_TABLE')
 
-    assert_quantity_allclose(elo, psf_table.energy_lo)
-    assert_quantity_allclose(ehi, psf_table.energy_hi)
-    assert_quantity_allclose(offlo, psf_table.offset)
-    assert_quantity_allclose(offhi, psf_table.offset)
-    assert_quantity_allclose(radlo, psf_table.rad_lo)
-    assert_quantity_allclose(radhi, psf_table.rad_hi)
-    assert_quantity_allclose(rpsf, psf_table.psf_value)
+    def test_read(self):
+        table = self.table
+        energy_lo = Energy(table["ENERG_LO"].squeeze(), unit=table["ENERG_LO"].unit)
+        energy_hi = Energy(table["ENERG_HI"].squeeze(), unit=table["ENERG_HI"].unit)
+        offset_lo = Angle(table["THETA_LO"].squeeze(), unit=table["THETA_LO"].unit)
+        offset_hi = Angle(table["THETA_HI"].squeeze(), unit=table["THETA_HI"].unit)
+        rad_lo = Angle(table["RAD_LO"].squeeze(), unit=table["RAD_LO"].unit)
+        rad_hi = Angle(table["RAD_HI"].squeeze(), unit=table["RAD_HI"].unit)
+        psf_value = Quantity(table["RPSF"].squeeze(), unit=table["RPSF"].unit)
 
+        assert_quantity_allclose(self.psf.energy_lo, energy_lo)
+        assert_quantity_allclose(self.psf.energy_hi, energy_hi)
+        assert_quantity_allclose(self.psf.offset, offset_lo)
+        assert_quantity_allclose(self.psf.offset, offset_hi)
+        assert_quantity_allclose(self.psf.rad_lo, rad_lo)
+        assert_quantity_allclose(self.psf.rad_hi, rad_hi)
+        assert_quantity_allclose(self.psf.psf_value, psf_value)
 
-@requires_data('gammapy-extra')
-def test_PSF3D_write(tmpdir):
-    filename = str(gammapy_extra.dir) + '/test_datasets/psf_table_023523.fits.gz'
-    psf = PSF3D.read(filename)
+    def test_write(self, tmpdir):
+        filename = str(tmpdir / 'psf.fits')
+        self.psf.write(filename)
+        psf2 = PSF3D.read(filename)
+        assert_quantity_allclose(self.psf.energy_lo, psf2.energy_lo)
+        assert_quantity_allclose(self.psf.energy_hi, psf2.energy_hi)
+        assert_quantity_allclose(self.psf.offset, psf2.offset)
+        assert_quantity_allclose(self.psf.rad_lo, psf2.rad_lo)
+        assert_quantity_allclose(self.psf.rad_hi, psf2.rad_hi)
+        assert_quantity_allclose(self.psf.psf_value, psf2.psf_value)
 
-    filename = str(tmpdir / 'psf.fits')
-    psf.write(filename)
-    psf2 = PSF3D.read(filename)
-    assert_quantity_allclose(psf.energy_lo, psf2.energy_lo)
-    assert_quantity_allclose(psf.energy_hi, psf2.energy_hi)
-    assert_quantity_allclose(psf.offset, psf2.offset)
-    assert_quantity_allclose(psf.rad_lo, psf2.rad_lo)
-    assert_quantity_allclose(psf.rad_hi, psf2.rad_hi)
-    assert_quantity_allclose(psf.psf_value, psf2.psf_value)
+    @requires_dependency('matplotlib')
+    def test_peek(self):
+        self.psf.peek()

@@ -1,16 +1,22 @@
 # Licensed under a 3-clause BSD style license - see LICENSE.rst
 from __future__ import absolute_import, division, print_function, unicode_literals
+from collections import OrderedDict
+import numpy as np
 from numpy.testing import assert_allclose
-from astropy.tests.helper import pytest
-from astropy.table import Table
+import pytest
+
+from astropy.tests.helper import assert_quantity_allclose
+from astropy.table import Table, Column
+from astropy.units import Quantity
 from ..core import SourceCatalog
+from ...image import SkyImage
 
 
 def make_test_catalog():
     table = Table()
     table['Source_Name'] = ['a', 'bb', 'ccc']
-    table['RA'] = [42.2, 43.3, 44.4]
-    table['DEC'] = [1, 2, 3]
+    table['RA'] = Column([42.2, 43.3, 44.4])
+    table['DEC'] = Column([1, 2, 3], unit='deg')
 
     catalog = SourceCatalog(table)
 
@@ -51,6 +57,9 @@ class TestSourceCatalog:
         source = self.cat[0]
         assert source.data['Source_Name'] == 'a'
 
+        source = self.cat[np.int(0)]
+        assert source.data['Source_Name'] == 'a'
+
         with pytest.raises(KeyError):
             self.cat['invalid']
 
@@ -60,17 +69,38 @@ class TestSourceCatalog:
         with pytest.raises(ValueError):
             self.cat[int]
 
+    def test_positions(self):
+        positions = self.cat.positions
+        assert len(positions) == 3
+
+    def test_select_image_region(self):
+        reference = SkyImage.empty(xref=42.2, yref=1, nxpix=5, nypix=5,
+                                   coordsys='CEL')
+        selection = self.cat.select_image_region(reference)
+
+        assert len(selection.table) == 1
+
 
 class TestSourceCatalogObject:
     def setup(self):
         self.cat = make_test_catalog()
-        self.source = self.cat['a']
+        self.source = self.cat['bb']
 
     def test_name(self):
-        assert self.source.name == 'a'
+        assert self.source.name == 'bb'
 
     def test_index(self):
-        assert self.source.index == 0
+        assert self.source.index == 1
+
+    def test_data(self):
+        d = self.source.data
+        print(d)
+        assert isinstance(d, OrderedDict)
+        assert isinstance(d['RA'], float)
+        assert_allclose(d['RA'], 43.3)
+
+        assert isinstance(d['DEC'], Quantity)
+        assert_quantity_allclose(d['DEC'], Quantity(2, 'deg'))
 
     def test_pprint(self):
         # TODO: capture output and assert that it contains some substring

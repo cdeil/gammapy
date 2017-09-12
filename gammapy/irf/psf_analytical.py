@@ -1,7 +1,7 @@
 # Licensed under a 3-clause BSD style license - see LICENSE.rst
 from __future__ import absolute_import, division, print_function, unicode_literals
 import numpy as np
-from astropy import log
+import logging
 from astropy.io import fits
 from astropy.table import Table
 from astropy.units import Quantity
@@ -16,12 +16,14 @@ from . import EnergyDependentTablePSF
 
 __all__ = ['EnergyDependentMultiGaussPSF']
 
+log = logging.getLogger(__name__)
+
 
 class EnergyDependentMultiGaussPSF(object):
     """
     Triple Gauss analytical PSF depending on energy and theta.
 
-    To evaluate the PSF call the ``to_table_psf`` or ``psf_at_energy_and_theta`` methods.
+    To evaluate the PSF call the ``to_energy_dependent_table_psf`` or ``psf_at_energy_and_theta`` methods.
 
     Parameters
     ----------
@@ -75,8 +77,15 @@ class EnergyDependentMultiGaussPSF(object):
         # Set attributes
         self.energy_lo = energy_lo.to('TeV')
         self.energy_hi = energy_hi.to('TeV')
+        ebounds = EnergyBounds.from_lower_and_upper_bounds(self.energy_lo,
+                                                           self.energy_hi)
+        self.energy = ebounds.log_centers
         self.theta = theta.to('deg')
+        sigmas[0][np.where(sigmas[0] == 0)] = 1
+        sigmas[1][np.where(sigmas[1] == 0)] = 1
+        sigmas[2][np.where(sigmas[2] == 0)] = 1
         self.sigmas = sigmas
+
         self.norms = norms
         self.energy_thresh_lo = energy_thresh_lo.to('TeV')
         self.energy_thresh_hi = energy_thresh_hi.to('TeV')
@@ -118,14 +127,15 @@ class EnergyDependentMultiGaussPSF(object):
         norms = []
         for key in ['SCALE', 'AMPL_2', 'AMPL_3']:
             norms.append(hdu.data[key].reshape(shape))
+
+        opts = {}
         try:
-            energy_thresh_lo = Quantity(hdu.header['LO_THRES'], 'TeV')
-            energy_thresh_hi = Quantity(hdu.header['HI_THRES'], 'TeV')
-            return cls(energy_lo, energy_hi, theta, sigmas,
-                       norms, energy_thresh_lo, energy_thresh_hi)
+            opts['energy_thresh_lo'] = Quantity(hdu.header['LO_THRES'], 'TeV')
+            opts['energy_thresh_hi'] = Quantity(hdu.header['HI_THRES'], 'TeV')
         except KeyError:
-            log.warning('No safe energy thresholds found. Setting to default')
-            return cls(energy_lo, energy_hi, theta, sigmas, norms)
+            pass
+
+        return cls(energy_lo, energy_hi, theta, sigmas, norms, **opts)
 
     def to_fits(self):
         """
@@ -168,7 +178,7 @@ class EnergyDependentMultiGaussPSF(object):
 
     def psf_at_energy_and_theta(self, energy, theta):
         """
-        Get `~gammapy.morphology.MultiGauss2D` model for given energy and theta.
+        Get `~gammapy.image.models.MultiGauss2D` model for given energy and theta.
 
         No interpolation is used.
 
@@ -188,7 +198,7 @@ class EnergyDependentMultiGaussPSF(object):
         theta = Angle(theta)
 
         # Find nearest energy value
-        i = np.argmin(np.abs(self.energy_hi - energy))
+        i = np.argmin(np.abs(self.energy - energy))
         j = np.argmin(np.abs(self.theta - theta))
 
         # TODO: Use some kind of interpolation to get PSF
@@ -209,15 +219,16 @@ class EnergyDependentMultiGaussPSF(object):
         energy = Energy(energy).flatten()
         theta = Angle(theta).flatten()
         radius = np.empty((theta.size, energy.size))
+
         for idx_energy in range(len(energy)):
             for idx_theta in range(len(theta)):
                 try:
                     psf = self.psf_at_energy_and_theta(energy[idx_energy], theta[idx_theta])
                     radius[idx_theta, idx_energy] = psf.containment_radius(fraction)
                 except ValueError:
-                    log.debug("Computing containment failed for E = {0:.2f}"
-                              " and Theta={1:.2f}".format(energy[idx_energy], theta[idx_theta]))
-                    log.debug("Sigmas: {0} Norms: {1}".format(psf.sigmas, psf.norms))
+                    log.debug("Computing containment failed for E = {:.2f}"
+                              " and Theta={:.2f}".format(energy[idx_energy], theta[idx_theta]))
+                    log.debug("Sigmas: {} Norms: {}".format(psf.sigmas, psf.norms))
                     radius[idx_theta, idx_energy] = np.nan
 
         return Angle(radius, 'deg')
@@ -234,50 +245,51 @@ class EnergyDependentMultiGaussPSF(object):
         add_cbar : bool
             Add a colorbar
         """
-        from matplotlib.colors import PowerNorm
         import matplotlib.pyplot as plt
+
         ax = plt.gca() if ax is None else ax
 
-        kwargs.setdefault('cmap', 'afmhot')
-        kwargs.setdefault('norm', PowerNorm(gamma=0.5))
-        kwargs.setdefault('origin', 'lower')
-        kwargs.setdefault('interpolation', 'nearest')
-        # kwargs.setdefault('vmin', 0.1)
-        # kwargs.setdefault('vmax', 0.2)
+        energy = self.energy_hi
+        offset = self.theta
 
         # Set up and compute data
-        containment = self.containment_radius(self.energy_hi, self.theta, fraction)
+        containment = self.containment_radius(energy, offset, fraction)
 
-        extent = [
-            self.theta[0].value, self.theta[-1].value,
-            self.energy_lo[0].value, self.energy_hi[-1].value,
-        ]
+        # plotting defaults
+        kwargs.setdefault('cmap', 'GnBu')
+        kwargs.setdefault('vmin', np.nanmin(containment.value))
+        kwargs.setdefault('vmax', np.nanmax(containment.value))
 
         # Plotting
-        ax.imshow(containment.T.value, extent=extent, **kwargs)
-
-        if show_safe_energy:
-            # Log scale transformation for position of energy threshold
-            e_min = self.energy_hi.value.min()
-            e_max = self.energy_hi.value.max()
-            e = (self.energy_thresh_lo.value - e_min) / (e_max - e_min)
-            x = (np.log10(e * (e_max / e_min - 1) + 1) / np.log10(e_max / e_min)
-                 * (len(self.energy_hi) + 1))
-            ax.vlines(x, -0.5, len(self.theta) - 0.5)
-            ax.text(x + 0.5, 0, 'Safe energy threshold: {0:3.2f}'.format(self.energy_thresh_lo))
+        x = energy.value
+        y = offset.value
+        caxes = ax.pcolormesh(x, y, containment.value, **kwargs)
 
         # Axes labels and ticks, colobar
-        ax.semilogy()
-        ax.set_xlabel('Offset (deg)')
-        ax.set_ylabel('Energy (TeV)')
+        ax.semilogx()
+        ax.set_ylabel('Offset ({unit})'.format(unit=offset.unit))
+        ax.set_xlabel('Energy ({unit})'.format(unit=energy.unit))
+        ax.set_xlim(x.min(), x.max())
+        ax.set_ylim(y.min(), y.max())
+
+        if show_safe_energy:
+            self._plot_safe_energy_range(ax)
 
         if add_cbar:
-            ax_cbar = plt.colorbar(fraction=0.1, pad=0.01, shrink=0.9,
-                                   mappable=ax.images[0], ax=ax)
-            label = 'Containment radius R{0:.0f} (deg)'.format(100 * fraction)
-            ax_cbar.set_label(label)
+            label = 'Containment radius R{0:.0f} ({1})'.format(100 * fraction,
+                                                               containment.unit)
+            cbar = ax.figure.colorbar(caxes, ax=ax, label=label)
 
         return ax
+
+    def _plot_safe_energy_range(self, ax):
+        """add safe energy range lines to the plot"""
+        esafe = self.energy_thresh_lo
+        omin = self.offset.value.min()
+        omax = self.offset.value.max()
+        ax.hlines(y=esafe.value, xmin=omin, xmax=omax)
+        label = 'Safe energy threshold: {0:3.2f}'.format(esafe)
+        ax.text(x=0.1, y=0.9 * esafe.value, s=label, va='top')
 
     def plot_containment_vs_energy(self, fractions=[0.68, 0.95],
                                    thetas=Angle([0, 1], 'deg'), ax=None, **kwargs):
@@ -315,8 +327,6 @@ class EnergyDependentMultiGaussPSF(object):
         # psf.plot_components(ax=axes[2])
 
         plt.tight_layout()
-        plt.show()
-        return fig
 
     def info(self, fractions=[0.68, 0.95], energies=Quantity([1., 10.], 'TeV'),
              thetas=Quantity([0.], 'deg')):
@@ -359,7 +369,7 @@ class EnergyDependentMultiGaussPSF(object):
                            "".format(100 * fraction, theta, energy, radius))
         return ss
 
-    def to_table_psf(self, theta=None, offset=None, exposure=None):
+    def to_energy_dependent_table_psf(self, theta=None, rad=None, exposure=None):
         """
         Convert triple Gaussian PSF ot table PSF.
 
@@ -367,7 +377,7 @@ class EnergyDependentMultiGaussPSF(object):
         ----------
         theta : `~astropy.coordinates.Angle`
             Offset in the field of view. Default theta = 0 deg
-        offset : `~astropy.coordinates.Angle`
+        rad : `~astropy.coordinates.Angle`
             Offset from PSF center used for evaluating the PSF on a grid.
             Default offset = [0, 0.005, ..., 1.495, 1.5] deg.
         exposure : `~astropy.units.Quantity`
@@ -380,8 +390,7 @@ class EnergyDependentMultiGaussPSF(object):
             Instance of `EnergyDependentTablePSF`.
         """
         # Convert energies to log center
-        ebounds = EnergyBounds.from_lower_and_upper_bounds(self.energy_lo, self.energy_hi)
-        energies = ebounds.log_centers
+        energies = self.energy
 
         # Defaults and input handling
         if theta:
@@ -389,16 +398,16 @@ class EnergyDependentMultiGaussPSF(object):
         else:
             theta = Angle(0, 'deg')
 
-        if offset:
-            offset = Angle(offset)
+        if rad:
+            rad = Angle(rad).to('deg')
         else:
-            offset = Angle(np.arange(0, 1.5, 0.005), 'deg')
+            rad = Angle(np.arange(0, 1.5, 0.005), 'deg')
 
-        psf_value = Quantity(np.empty((energies.size, offset.size)), 'deg^-2')
+        psf_value = Quantity(np.empty((energies.size, rad.size)), 'deg^-2')
 
-        for i, energy in enumerate(energies):
+        for idx, energy in enumerate(energies):
             psf_gauss = self.psf_at_energy_and_theta(energy, theta)
-            psf_value[i] = Quantity(psf_gauss(offset, np.zeros_like(offset)), 'deg^-2')
+            psf_value[idx] = Quantity(psf_gauss(rad), 'deg^-2')
 
-        return EnergyDependentTablePSF(energy=energies, offset=offset,
+        return EnergyDependentTablePSF(energy=energies, rad=rad,
                                        exposure=exposure, psf_value=psf_value)

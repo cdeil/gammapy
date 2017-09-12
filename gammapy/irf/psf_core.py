@@ -1,5 +1,5 @@
 # Licensed under a 3-clause BSD style license - see LICENSE.rst
-"""Utility funtions for reading / writing PSF parameters to JSON files.
+"""Utility functions for reading / writing PSF parameters to JSON files.
 
 From the documentaion of load_psf():
 
@@ -17,17 +17,15 @@ by issueing center_psf()
 from __future__ import absolute_import, division, print_function, unicode_literals
 import json
 import numpy as np
+from astropy.extern import six
 from astropy.convolution import Gaussian2DKernel
-from astropy.io import fits
 from astropy.stats import gaussian_fwhm_to_sigma, gaussian_sigma_to_fwhm
-from ..morphology import read_json
-from ..morphology import Gauss2DPDF, MultiGauss2D
+from ..image.models import Gauss2DPDF, MultiGauss2D
 
 __all__ = [
     'GaussPSF',
     'HESSMultiGaussPSF',
     'SherpaMultiGaussPSF',
-    'PositionDependentMultiGaussPSF',
     'multi_gauss_psf_kernel',
 ]
 
@@ -63,13 +61,13 @@ class SherpaMultiGaussPSF(object):
             # elif isinstance(source, HESS):
             # Get pars dict by from HESS object
             # self.pars = source.to_sherpa()
-        elif isinstance(source, (str, unicode)):
+        elif isinstance(source, six.string_types):
             # Assume it is a JSON filename
             fh = open(source)
             self.pars = json.load(fh)
             fh.close()
         else:
-            raise ValueError('Unknown source: {0}'.format(source))
+            raise ValueError('Unknown source: {}'.format(source))
 
     def __str__(self):
         return json.dumps(self.pars, sort_keys=True, indent=4)
@@ -91,7 +89,7 @@ class SherpaMultiGaussPSF(object):
     def set(self):
         """Set the PSF for Sherpa."""
         import sherpa.astro.ui as sau
-        # from morphology.utils import read_json
+        from ._utils_old import read_json
         read_json(self.pars, sau.set_model)
         sau.load_psf('psf', sau.get_model())
         self.center_psf()
@@ -187,8 +185,8 @@ class HESSMultiGaussPSF(object):
         theta2 = np.asarray(theta2, 'f')
         total = np.zeros_like(theta2)
         for ii in range(1, self.n_gauss() + 1):
-            A = self.pars['A_{0}'.format(ii)]
-            sigma = self.pars['sigma_{0}'.format(ii)]
+            A = self.pars['A_{}'.format(ii)]
+            sigma = self.pars['sigma_{}'.format(ii)]
             total += A * np.exp(-theta2 / (2 * sigma ** 2))
         return self.pars['scale'] * total
 
@@ -215,11 +213,11 @@ class HESSMultiGaussPSF(object):
         # scale = self.pars['scale']
         for ii in range(1, self.n_gauss() + 1):
             d = {}
-            A = self.pars['A_{0}'.format(ii)]
-            sigma = self.pars['sigma_{0}'.format(ii)]
+            A = self.pars['A_{}'.format(ii)]
+            sigma = self.pars['sigma_{}'.format(ii)]
             d['ampl'] = A
             d['fwhm'] = gaussian_sigma_to_fwhm * sigma / binsz
-            name = 'psf{0}'.format(ii)
+            name = 'psf{}'.format(ii)
             pars[name] = d
         return pars
 
@@ -233,7 +231,7 @@ class HESSMultiGaussPSF(object):
         elif fmt == 'ascii':
             fh = open(filename, 'w')
             for name, value in self.pars.items():
-                fh.write('{0} {1}\n'.format(name, value))
+                fh.write('{} {}\n'.format(name, value))
             fh.close()
 
     def to_MultiGauss2D(self, normalize=True):
@@ -244,8 +242,8 @@ class HESSMultiGaussPSF(object):
         represents the amplitude at 0."""
         sigmas, norms = [], []
         for ii in range(1, self.n_gauss() + 1):
-            A = self.pars['A_{0}'.format(ii)]
-            sigma = self.pars['sigma_{0}'.format(ii)]
+            A = self.pars['A_{}'.format(ii)]
+            sigma = self.pars['sigma_{}'.format(ii)]
             norm = self.pars['scale'] * 2 * A * sigma ** 2
             sigmas.append(sigma)
             norms.append(norm)
@@ -261,65 +259,6 @@ class HESSMultiGaussPSF(object):
         m = self.to_MultiGauss2D(normalize=True)
         theta = m.containment_radius(containment_fraction)
         return theta
-
-
-class PositionDependentMultiGaussPSF(object):
-    """Position-dependent multi-Gauss PSF.
-
-    Represented by a set of images of multi-Gauss PSF parameters.
-
-    Parameters
-    ----------
-    hdu_list : `~astropy.io.fits.HDUList`
-        HDU list.
-    """
-
-    def __init__(self, hdu_list):
-        self.hdu_list = hdu_list
-        self._psf_pars = ['scale', 'sigma_1', 'A_2', 'sigma_2', 'A_3', 'sigma_3']
-        self._psf_vals = dict()
-        for psf_par in self._psf_pars:
-            self._psf_vals[psf_par] = self.hdu_list[psf_par].data.flat
-        self.shape = self.hdu_list['SCALE'].data.shape
-        self.size = self.hdu_list['SCALE'].data.size
-
-    @classmethod
-    def read(cls, filename):
-        """Create `PositionDependentMultiGaussPSF` from FITS file."""
-        hdu_list = fits.open(filename)
-        return cls(hdu_list)
-
-    def containment_radius_image(self, fraction):
-        """Compute containment radius image.
-
-        Parameters
-        ----------
-        fraction : float
-            Containment fraction
-
-        Returns
-        -------
-        image : `numpy.ndarray`
-            Containment radius image
-        """
-        out = np.zeros(self.shape, dtype=float)
-        npix = self.size
-        for ii in range(npix):
-            try:
-                psf = self._get_psf(ii)
-                out.flat[ii] = psf.containment_radius(fraction)
-            except ValueError:
-                # This is what happens to pixels in the map without PSF info
-                out.flat[ii] = np.nan
-
-        return out
-
-    def _get_psf(self, index):
-        """Get PSF at a given flattened index position.
-        """
-        psf_vals = [self._psf_vals[parameter][index] for parameter in self._psf_pars]
-        psf = HESSMultiGaussPSF(dict(zip(self._psf_pars, psf_vals)))
-        return psf
 
 
 def multi_gauss_psf_kernel(psf_parameters, BINSZ=0.02, NEW_BINSZ=0.02, **kwargs):
@@ -354,7 +293,7 @@ def multi_gauss_psf_kernel(psf_parameters, BINSZ=0.02, NEW_BINSZ=0.02, **kwargs)
     psf = None
     for ii in range(1, 4):
         # Convert sigma and amplitude
-        pars = psf_parameters['psf{0}'.format(ii)]
+        pars = psf_parameters['psf{}'.format(ii)]
         sigma = gaussian_fwhm_to_sigma * pars['fwhm'] * BINSZ / NEW_BINSZ
         ampl = 2 * np.pi * sigma ** 2 * pars['ampl']
         if psf is None:

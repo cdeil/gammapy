@@ -1,7 +1,6 @@
 # Licensed under a 3-clause BSD style license - see LICENSE.rst
 """Utils to create scripts and command-line tools"""
-from __future__ import absolute_import, division, print_function, \
-    unicode_literals
+from __future__ import absolute_import, division, print_function, unicode_literals
 import sys
 import argparse
 from collections import OrderedDict
@@ -9,7 +8,6 @@ import importlib
 import os
 import glob
 import logging
-import shutil
 from os.path import expandvars
 from ..extern.pathlib import Path
 
@@ -141,41 +139,45 @@ def _configure_root_logger(level='info', format=None):
 
 def read_yaml(filename, logger=None):
     """
-    Read config from YAML file
-    """
-    import yaml
-    if logger is not None:
-        logger.info('Reading {}'.format(filename))
-    with open(filename) as fh:
-        config = yaml.safe_load(fh)
-
-    return config
-
-
-def write_yaml(config, filename, logger=None):
-    """
-    Write YAML config file
-
-    This function can be used by scripts that alter the users config file.
+    Read YAML file
 
     Parameters
     ----------
-    config : dict
-        config to write
+    filename : `~gammapy.extern.pathlib.Path`, str
+        File to read
+    """
+    import yaml
+
+    filename = make_path(filename)
+    if logger is not None:
+        logger.info('Reading {}'.format(filename))
+    with open(str(filename)) as fh:
+        dictionary = yaml.safe_load(fh)
+
+    return dictionary
+
+
+def write_yaml(dictionary, filename, logger=None):
+    """Write YAML file.
+
+    Parameters
+    ----------
+    dictionary : dict
+        Python dictionary
     filename : str, `~gammapy.exter.pathlib.Path`
         file to write
     """
     import yaml
     filename = make_path(filename)
+    filename.parent.mkdir(exist_ok=True)
     if logger is not None:
         logger.info('Writing {}'.format(filename))
     with open(str(filename), 'w') as outfile:
-        outfile.write(yaml.safe_dump(config, default_flow_style=False))
+        outfile.write(yaml.safe_dump(dictionary, default_flow_style=False))
 
 
 def make_path(path):
-    """
-    Expand environment variables on `~pathlib.Path` construction
+    """Expand environment variables on `~pathlib.Path` construction.
 
     Parameters
     ----------
@@ -213,7 +215,6 @@ def recursive_merge_dicts(a, b):
     >>> print(c)
     {'a': 42, 'b': {'c': 50, 'e': 44, 'g': 98}, 'd': 99}
     """
-
     c = a.copy()
     for k, v in b.items():
         if k in c and isinstance(c[k], dict):

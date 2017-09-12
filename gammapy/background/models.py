@@ -1,6 +1,5 @@
 # Licensed under a 3-clause BSD style license - see LICENSE.rst
-"""Background models.
-"""
+"""Background models."""
 from __future__ import absolute_import, division, print_function, unicode_literals
 import numpy as np
 from astropy.coordinates import Angle, SkyCoord
@@ -8,14 +7,14 @@ from astropy.io import fits
 from astropy.modeling.models import Gaussian1D
 from astropy.table import Table
 from astropy.units import Quantity
-from ..background import Cube
-from ..background import EnergyOffsetArray
+from ..data import EventList
 from ..utils.energy import EnergyBounds
-from .cube import _make_bin_edges_array
+from .energy_offset_array import EnergyOffsetArray
+from .fov_cube import _make_bin_edges_array, FOVCube
 
 __all__ = [
     'GaussianBand2D',
-    'CubeBackgroundModel',
+    'FOVCubeBackgroundModel',
     'EnergyOffsetBackgroundModel',
 ]
 
@@ -23,7 +22,7 @@ DEFAULT_SPLINE_KWARGS = dict(k=1, s=0)
 
 
 def _add_column_and_sort_table(sources, pointing_position):
-    """Sort the table and add the column separation (offset from the source) and phi (position angle from the source)
+    """Sort the table and add the column separation (offset from the source) and phi (position angle from the source).
 
     Parameters
     ----------
@@ -73,7 +72,7 @@ def _compute_pie_fraction(sources, pointing_position, fov_radius):
 
 
 def _select_events_outside_pie(sources, events, pointing_position, fov_radius):
-    """The index table of the events outside the pie.
+    """Table row indices of events outside the pie.
 
     Parameters
     ----------
@@ -89,15 +88,15 @@ def _select_events_outside_pie(sources, events, pointing_position, fov_radius):
 
     Returns
     -------
-    idx : `~numpy.array`
-        coord of the events that are outside the pie
+    idx : `~numpy.ndarray`
+        Table row indices of the events that are outside the pie
     """
     sources = _add_column_and_sort_table(sources, pointing_position)
     radius = Angle(sources["Radius"])[0]
     phi = Angle(sources["phi"])[0]
     separation = Angle(sources["separation"])[0]
     if separation > fov_radius:
-        return np.arange(len(events))
+        return np.arange(len(events.table))
     else:
         phi_min = phi - np.arctan(radius / separation)
         phi_max = phi + np.arctan(radius / separation)
@@ -169,54 +168,105 @@ class GaussianBand2D(object):
         from scipy.interpolate import UnivariateSpline
 
         self.table = table
-        self.parnames = ['amplitude', 'mean', 'stddev']
+        glon = Angle(self.table['GLON']).wrap_at('180d')
 
-        s = dict()
-        for parname in self.parnames:
-            x = self.table['x']
-            y = self.table[parname]
-            s[parname] = UnivariateSpline(x, y, **spline_kwargs)
-        self._par_model = s
+        splines, units = {}, {}
 
-    def _evaluate_y(self, y, pars):
-        """Evaluate Gaussian model at a given ``y`` position.
+        for column in table.colnames:
+            y = self.table[column].quantity
+            spline = UnivariateSpline(glon.degree, y.value, **spline_kwargs)
+            splines[column] = spline
+            units[column] = y.unit
+
+        self._splines = splines
+        self._units = units
+
+    def _interpolate_parameter(self, parname, glon):
+        glon = glon.wrap_at('180d')
+        y = self._splines[parname](glon.degree)
+        return y * self._units[parname]
+
+    def peak_brightness(self, glon):
+        """Peak brightness at a given longitude.
+
+        Parameters
+        ----------
+        glon : `~astropy.coordinates.Longitude`
+            Galactic Longitude.
         """
-        return Gaussian1D.evaluate(y, **pars)
+        return self._interpolate_parameter('Surface_Brightness', glon)
 
-    def parvals(self, x):
-        """Interpolated parameter values at a given ``x``.
+    def peak_brightness_error(self, glon):
+        """Peak brightness error at a given longitude.
+
+        Parameters
+        ----------
+        glon : `~astropy.coordinates.Longitude` or `~astropy.coordinates.Angle`
+            Galactic Longitude.
         """
-        x = np.asanyarray(x, dtype=float)
-        parvals = dict()
-        for parname in self.parnames:
-            par_model = self._par_model[parname]
-            shape = x.shape
-            parvals[parname] = par_model(x.flat).reshape(shape)
+        return self._interpolate_parameter('Surface_Brightness_Err', glon)
 
-        return parvals
+    def width(self, glon):
+        """Width at a given longitude.
 
-    def y_model(self, x):
-        """Create model at a given ``x`` position.
+        Parameters
+        ----------
+        glon : `~astropy.coordinates.Longitude` or `~astropy.coordinates.Angle`
+            Galactic Longitude.
         """
-        x = np.asanyarray(x, dtype=float)
-        parvals = self.parvals(x)
-        return Gaussian1D(**parvals)
+        return self._interpolate_parameter('Width', glon)
 
-    def evaluate(self, x, y):
-        """Evaluate model at a given position ``(x, y)`` position.
+    def width_error(self, glon):
+        """Width error at a given longitude.
+
+        Parameters
+        ----------
+        glon : `~astropy.coordinates.Longitude` or `~astropy.coordinates.Angle`
+            Galactic Longitude.
         """
-        x = np.asanyarray(x, dtype=float)
-        y = np.asanyarray(y, dtype=float)
-        parvals = self.parvals(x)
-        return self._evaluate_y(y, parvals)
+        return self._interpolate_parameter('Width_Err', glon)
+
+    def peak_latitude(self, glon):
+        """Peak position at a given longitude.
+
+        Parameters
+        ----------
+        glon : `~astropy.coordinates.Longitude` or `~astropy.coordinates.Angle`
+            Galactic Longitude.
+        """
+        return self._interpolate_parameter('GLAT', glon)
+
+    def peak_latitude_error(self, glon):
+        """Peak position error at a given longitude.
+
+        Parameters
+        ----------
+        glon : `~astropy.coordinates.Longitude` or `~astropy.coordinates.Angle`
+            Galactic Longitude.
+        """
+        return self._interpolate_parameter('GLAT_Err', glon)
+
+    def evaluate(self, position):
+        """Evaluate model at a given position.
+
+        Parameters
+        ----------
+        position : `~astropy.coordinates.SkyCoord`
+            Position on the sky.
+        """
+        glon, glat = position.galactic.l, position.galactic.b
+        width = self.width(glon)
+        amplitude = self.peak_brightness(glon)
+        mean = self.peak_latitude(glon)
+        return Gaussian1D.evaluate(glat, amplitude=amplitude, mean=mean, stddev=width)
 
 
-class CubeBackgroundModel(object):
-    """Cube background model.
+class FOVCubeBackgroundModel(object):
+    """Field of view (FOV) cube background model.
 
     Container class for cube background model *(X, Y, energy)*.
     *(X, Y)* are detector coordinates (a.k.a. nominal system coordinates).
-    This class defines 3 cubes of type `~gammapy.background.Cube`:
+    This class defines 3 cubes of type `~gammapy.background.FOVCube`:
 
     - **counts_cube**: to store the counts (a.k.a. events) that
       participate in the model creation.
@@ -230,12 +280,12 @@ class CubeBackgroundModel(object):
 
     Parameters
     ----------
-    counts_cube : `~gammapy.background.Cube`, optional
-        Cube to store counts.
-    livetime_cube : `~gammapy.background.Cube`, optional
-        Cube to store livetime correction.
-    background_cube : `~gammapy.background.Cube`, optional
-        Cube to store background model.
+    counts_cube : `~gammapy.background.FOVCube`, optional
+        FOVCube to store counts.
+    livetime_cube : `~gammapy.background.FOVCube`, optional
+        FOVCube to store livetime correction.
+    background_cube : `~gammapy.background.FOVCube`, optional
+        FOVCube to store background model.
     """
 
     def __init__(self, counts_cube=None, livetime_cube=None, background_cube=None):
@@ -258,7 +308,7 @@ class CubeBackgroundModel(object):
 
         The counts and livetime cubes are optional.
 
-        This method calls `~gammapy.background.Cube.read`,
+        This method calls `~gammapy.background.FOVCube.read`,
         forwarding all arguments.
 
         Parameters
@@ -270,23 +320,18 @@ class CubeBackgroundModel(object):
 
         Returns
         -------
-        bg_cube_model : `~gammapy.background.CubeBackgroundModel`
-            Cube background model object.
+        bg_cube_model : `~gammapy.background.FOVCubeBackgroundModel`
+            FOVCube background model object.
         """
-        hdu = fits.open(filename)
-        counts_scheme_dict = Cube.define_scheme('bg_counts_cube')
-        livetime_scheme_dict = Cube.define_scheme('bg_livetime_cube')
-        background_scheme_dict = Cube.define_scheme('bg_cube')
-
         try:
-            counts_cube = Cube.read(filename, format, scheme='bg_counts_cube')
-            livetime_cube = Cube.read(filename, format, scheme='bg_livetime_cube')
+            counts_cube = FOVCube.read(filename, format, scheme='bg_counts_cube')
+            livetime_cube = FOVCube.read(filename, format, scheme='bg_livetime_cube')
         except:
             # no counts/livetime cube found: read only bg cube
-            counts_cube = Cube()
-            livetime_cube = Cube()
+            counts_cube = FOVCube()
+            livetime_cube = FOVCube()
 
-        background_cube = Cube.read(filename, format, scheme='bg_cube')
+        background_cube = FOVCube.read(filename, format, scheme='bg_cube')
 
         return cls(counts_cube=counts_cube,
                    livetime_cube=livetime_cube,
@@ -337,8 +382,7 @@ class CubeBackgroundModel(object):
 
     @classmethod
     def set_cube_binning(cls, detx_edges, dety_edges, energy_edges):
-        """
-        Set cube binning from function parameters.
+        """Set cube binning from function parameters.
 
         Parameters
         ----------
@@ -353,30 +397,30 @@ class CubeBackgroundModel(object):
 
         Returns
         -------
-        bg_cube_model : `~gammapy.background.CubeBackgroundModel`
-            Cube background model object.
+        bg_cube_model : `~gammapy.background.FOVCubeBackgroundModel`
+            FOVCube background model object.
         """
         empty_cube_data = np.zeros((len(energy_edges) - 1,
                                     len(dety_edges) - 1,
                                     len(detx_edges) - 1))
 
-        counts_cube = Cube(coordx_edges=detx_edges,
-                           coordy_edges=dety_edges,
-                           energy_edges=energy_edges,
-                           data=Quantity(empty_cube_data, ''),  # counts
-                           scheme='bg_counts_cube')
+        counts_cube = FOVCube(coordx_edges=detx_edges,
+                              coordy_edges=dety_edges,
+                              energy_edges=energy_edges,
+                              data=Quantity(empty_cube_data, ''),  # counts
+                              scheme='bg_counts_cube')
 
-        livetime_cube = Cube(coordx_edges=detx_edges,
-                             coordy_edges=dety_edges,
-                             energy_edges=energy_edges,
-                             data=Quantity(empty_cube_data, 'second'),
-                             scheme='bg_livetime_cube')
+        livetime_cube = FOVCube(coordx_edges=detx_edges,
+                                coordy_edges=dety_edges,
+                                energy_edges=energy_edges,
+                                data=Quantity(empty_cube_data, 'second'),
+                                scheme='bg_livetime_cube')
 
-        background_cube = Cube(coordx_edges=detx_edges,
-                               coordy_edges=dety_edges,
-                               energy_edges=energy_edges,
-                               data=Quantity(empty_cube_data, '1 / (s TeV sr)'),
-                               scheme='bg_cube')
+        background_cube = FOVCube(coordx_edges=detx_edges,
+                                  coordy_edges=dety_edges,
+                                  energy_edges=energy_edges,
+                                  data=Quantity(empty_cube_data, '1 / (s TeV sr)'),
+                                  scheme='bg_cube')
 
         return cls(counts_cube=counts_cube,
                    livetime_cube=livetime_cube,
@@ -406,8 +450,8 @@ class CubeBackgroundModel(object):
 
         Returns
         -------
-        bg_cube_model : `~gammapy.background.CubeBackgroundModel`
-            Cube background model object.
+        bg_cube_model : `~gammapy.background.FOVCubeBackgroundModel`
+            FOVCube background model object.
         """
         # define cube binning shape
         n_ebins = 20
@@ -434,10 +478,8 @@ class CubeBackgroundModel(object):
         #       The values here are good for H.E.S.S.
 
         # energy bins (logarithmic)
-        log_delta_energy = (np.log(energy_max.value)
-                            - np.log(energy_min.value)) / bg_cube_shape[0]
-        energy_edges = np.exp(np.arange(bg_cube_shape[0] + 1) * log_delta_energy
-                              + np.log(energy_min.value))
+        log_delta_energy = (np.log(energy_max.value) - np.log(energy_min.value)) / bg_cube_shape[0]
+        energy_edges = np.exp(np.arange(bg_cube_shape[0] + 1) * log_delta_energy + np.log(energy_min.value))
         energy_edges = Quantity(energy_edges, energy_min.unit)
         # TODO: this function should be reviewed/re-written, when
         # the following PR is completed:
@@ -476,8 +518,7 @@ class CubeBackgroundModel(object):
             self.livetime_cube.data += events.observation_live_time_duration
 
     def smooth(self):
-        """
-        Smooth background cube model.
+        """Smooth background cube model.
 
         Smooth method:
 
@@ -501,8 +542,6 @@ class CubeBackgroundModel(object):
         6. fill the values of the image back in the cube
         """
         from scipy import ndimage
-
-        # smooth images
 
         # integral of original images
         integral_images = self.background_cube.integral_images
@@ -547,8 +586,7 @@ class CubeBackgroundModel(object):
             self.background_cube.data[i_energy] *= (integral_images / integral_images_smooth)[i_energy]
 
     def compute_rate(self):
-        """Compute background_cube from count_cube and livetime_cube.
-        """
+        """Compute background_cube from count_cube and livetime_cube."""
         bg_rate = self.counts_cube.data / self.livetime_cube.data
 
         bg_rate /= self.counts_cube.bin_volume
@@ -578,15 +616,19 @@ class EnergyOffsetBackgroundModel(object):
         data array (2D): store livetime correction
     bg_rate : `~numpy.ndarray`, optional
         data array (2D): store background model
+    counts_err : `~numpy.ndarray`, optional
+        data array (2D): store errors on the counts.
+    bg_rate_err : `~numpy.ndarray`, optional
+        data array (2D): store errors on the background model
     """
 
-    def __init__(self, energy, offset, counts=None, livetime=None, bg_rate=None):
-        self.counts = EnergyOffsetArray(energy, offset, counts)
+    def __init__(self, energy, offset, counts=None, livetime=None, bg_rate=None, counts_err=None, bg_rate_err=None):
+        self.counts = EnergyOffsetArray(energy, offset, counts, data_err=counts_err)
         self.livetime = EnergyOffsetArray(energy, offset, livetime, "s")
-        self.bg_rate = EnergyOffsetArray(energy, offset, bg_rate, "MeV-1 sr-1 s-1")
+        self.bg_rate = EnergyOffsetArray(energy, offset, bg_rate, "MeV-1 sr-1 s-1", data_err=bg_rate_err)
 
     def write(self, filename, **kwargs):
-        """Write `EnergyOffsetBackgroundModel` to FITS file.
+        """Write to FITS file.
 
         Parameters
         ----------
@@ -596,7 +638,7 @@ class EnergyOffsetBackgroundModel(object):
         self.to_table().write(filename, format='fits', **kwargs)
 
     def to_table(self):
-        """Convert `EnergyOffsetBackgroundModel` to astropy table format.
+        """Convert to `~astropy.table.Table`.
 
         Returns
         -------
@@ -609,14 +651,18 @@ class EnergyOffsetBackgroundModel(object):
         table['ENERG_LO'] = Quantity([self.counts.energy[:-1]], unit=self.counts.energy.unit)
         table['ENERG_HI'] = Quantity([self.counts.energy[1:]], unit=self.counts.energy.unit)
         table['counts'] = self.counts.to_table()['data']
+        if self.counts.data_err is not None:
+            table['counts_err'] = self.counts.to_table()['data_err']
         table['livetime'] = self.livetime.to_table()['data']
         table['bkg'] = self.bg_rate.to_table()['data']
+        if self.bg_rate.data_err is not None:
+            table['bkg_err'] = self.bg_rate.to_table()['data_err']
         table.meta['HDUNAME'] = "bkg_2d"
         return table
 
     @classmethod
     def read(cls, filename):
-        """Create `EnergyOffsetBackgroundModel` from FITS file.
+        """Create from FITS file.
 
         Parameters
         ----------
@@ -628,20 +674,24 @@ class EnergyOffsetBackgroundModel(object):
 
     @classmethod
     def from_table(cls, table):
-        """Create `EnergyOffsetBackgroundModel` from `~astropy.table.Table`.
-
-        Parameters
-        ----------
-        table : `~astropy.table.Table`
-        """
+        """Create from `~astropy.table.Table`."""
         offset_edges = _make_bin_edges_array(table['THETA_LO'].squeeze(), table['THETA_HI'].squeeze())
         offset_edges = Angle(offset_edges, table['THETA_LO'].unit)
         energy_edges = _make_bin_edges_array(table['ENERG_LO'].squeeze(), table['ENERG_HI'].squeeze())
         energy_edges = EnergyBounds(energy_edges, table['ENERG_LO'].unit)
         counts = Quantity(table['counts'].squeeze(), table['counts'].unit)
+        if "counts_err" in table.colnames:
+            counts_err = Quantity(table['counts_err'].squeeze(), table['counts_err'].unit)
+        else:
+            counts_err = None
         livetime = Quantity(table['livetime'].squeeze(), table['livetime'].unit)
         bg_rate = Quantity(table['bkg'].squeeze(), table['bkg'].unit)
-        return cls(energy_edges, offset_edges, counts, livetime, bg_rate)
+        if "bkg_err" in table.colnames:
+            bg_rate_err = Quantity(table['bkg_err'].squeeze(), table['bkg_err'].unit)
+        else:
+            bg_rate_err = None
+        return cls(energy_edges, offset_edges, counts, livetime, bg_rate, counts_err=counts_err,
+                   bg_rate_err=bg_rate_err)
 
     def fill_obs(self, obs_ids, data_store, excluded_sources=None, fov_radius=Angle(2.5, "deg")):
         """Fill events and compute corresponding livetime.
@@ -669,16 +719,14 @@ class EnergyOffsetBackgroundModel(object):
             if excluded_sources:
                 pie_fraction = _compute_pie_fraction(excluded_sources, events.pointing_radec, fov_radius)
                 idx = _select_events_outside_pie(excluded_sources, events, events.pointing_radec, fov_radius)
-                events = events[idx]
+                events = EventList(events.table[idx])
             else:
                 pie_fraction = 0
-
             self.counts.fill_events([events])
             self.livetime.data += obs.observation_live_time_duration * (1 - pie_fraction)
 
     def compute_rate(self):
-        """Compute background rate cube from count_cube and livetime_cube.
-        """
+        """Compute background rate cube from count_cube and livetime_cube."""
         bg_rate = self.counts.data / self.livetime.data
 
         bg_rate /= self.counts.bin_volume
@@ -686,6 +734,8 @@ class EnergyOffsetBackgroundModel(object):
         bg_rate = bg_rate.to('MeV-1 sr-1 s-1')
 
         self.bg_rate.data = bg_rate
+        self.bg_rate.data_err = (np.sqrt(self.counts.data) / (self.counts.bin_volume * self.livetime.data)).to(
+            'MeV-1 sr-1 s-1')
 
     def smooth(self):
         """Smooth the bkg rate with a gaussian 1D kernel.

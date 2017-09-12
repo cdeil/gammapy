@@ -6,13 +6,11 @@ import astropy.units as u
 from astropy.tests.helper import assert_quantity_allclose
 from astropy.table import Table
 from astropy.coordinates import Angle
-from ...data import DataStore
-from ...datasets import gammapy_extra
+from ...data import DataStore, EventList
 from ...utils.testing import requires_dependency, requires_data
 from ...utils.energy import EnergyBounds, Energy
 from ..energy_offset_array import EnergyOffsetArray
-from ..cube import Cube
-from ...data import EventList
+from ..fov_cube import FOVCube
 
 
 def make_test_array(dummy_data=False):
@@ -23,15 +21,13 @@ def make_test_array(dummy_data=False):
         # Define an EventList with three events
         table = Table()
         table['RA'] = [0.6, 0, 2]
-        table['DEC'] = [0, 1.5, 0]
-        table['ENERGY'] = [0.12, 22, 55]
+        table['RA'].unit = 'deg'
+        table['DEC'] = [0, 1.5, 0] * u.deg
+        table['ENERGY'] = [0.12, 22, 55] * u.TeV
         table.meta['RA_PNT'] = 0
         table.meta['DEC_PNT'] = 0
-        table.meta['EUNIT'] = 'TeV'
         events = EventList(table)
-        ev_list = [events]
-        # Fill the array with these three events
-        array.fill_events(ev_list)
+        array.fill_events([events])
         return array, events.offset, events.energy
     else:
         return array
@@ -45,19 +41,17 @@ def make_empty_cube():
     coordx_edges = Angle(np.linspace(offmax.value, offmin.value, bins), "deg")
     coordy_edges = Angle(np.linspace(offmax.value, offmin.value, bins), "deg")
     energy_edges = array.energy
-    empty_cube = Cube(coordx_edges, coordy_edges, energy_edges)
+    empty_cube = FOVCube(coordx_edges, coordy_edges, energy_edges)
     return empty_cube
 
 
 @requires_data('gammapy-extra')
 def test_energy_offset_array_fill():
-    dir = str(gammapy_extra.dir) + '/datasets/hess-crab4-hd-hap-prod2'
+    dir = '$GAMMAPY_EXTRA/datasets/hess-crab4-hd-hap-prod2'
     data_store = DataStore.from_dir(dir)
     ev_list = data_store.load_all('events')
-
     array = make_test_array()
     array.fill_events(ev_list)
-
     # TODO: add some assert, e.g. counts in some bin with non-zero entries.
 
 
@@ -82,7 +76,7 @@ def test_energy_offset_array_fill_evaluate():
 @requires_dependency('matplotlib')
 def test_energy_offset_array_plot():
     array = make_test_array()
-    array.plot_image()
+    array.plot()
 
 
 def test_energy_offset_array_read_write(tmpdir):
@@ -92,6 +86,16 @@ def test_energy_offset_array_read_write(tmpdir):
     array.write(filename)
     array2 = EnergyOffsetArray.read(filename)
 
+    assert_equal(array.data, array2.data)
+    assert_equal(array.energy, array2.energy)
+    assert_equal(array.offset, array2.offset)
+
+    # Test if the data in the EnergyOffsetArray have an associated error
+    array, event_off, event_energy = make_test_array(True)
+    filename = str(tmpdir / 'data2.fits')
+    array.write(filename)
+    array2 = EnergyOffsetArray.read(filename)
+    assert_equal(array.data_err, array2.data_err)
     assert_equal(array.data, array2.data)
     assert_equal(array.energy, array2.energy)
     assert_equal(array.offset, array2.offset)
@@ -157,9 +161,9 @@ def test_acceptance_curve_in_energy_band():
 @requires_dependency('scipy')
 def test_to_cube():
     """
-    There are three events in the energyoffsetarray at three offset and energies. I define a Cube with the same energy
+    There are three events in the energyoffsetarray at three offset and energies. I define a FOVCube with the same energy
     bin as the energyoffsetarray.energy. For the event in the offset bin 23 (=0.6 degre) and in the energy bin 2
-    (0.12 Tev), I check if after calling the to_cube() method, all the x and y of the new Cube matching with an offset
+    (0.12 Tev), I check if after calling the to_cube() method, all the x and y of the new FOVCube matching with an offset
     equal to 0.6+/-0.1 are filled with 1.
     """
     array, offset, energy = make_test_array(True)

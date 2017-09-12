@@ -5,16 +5,18 @@ import logging
 import numpy as np
 from collections import OrderedDict
 import subprocess
+from astropy.extern.six.moves import UserList
 from astropy.table import Table
 from astropy.utils import lazyproperty
 from astropy.units import Quantity
 from astropy.time import Time
 from astropy.coordinates import SkyCoord
 from ..utils.scripts import make_path
+from ..utils.energy import Energy
 from .obs_table import ObservationTable
 from .hdu_index_table import HDUIndexTable
 from .utils import _earth_location_from_dict
-from ..irf import EnergyDependentTablePSF
+from ..irf import EnergyDependentTablePSF, IRFStacker, PSF3D
 
 __all__ = [
     'DataStore',
@@ -31,7 +33,7 @@ class DataStore(object):
     The data selection and access happens using an observation
     and an HDU index file as described at :ref:`gadf:iact-storage`.
 
-    See :ref:`data_store`.
+    See :ref:`data_store` or :gp-extra-notebook:`data_iact` for usage examples.
 
     Parameters
     ----------
@@ -41,6 +43,15 @@ class DataStore(object):
         Observation index table
     name : str
         Data store name
+
+    Examples
+    --------
+    Here's an example how to create a `DataStore` to access H.E.S.S. data:
+
+    >>> from gammapy.data import DataStore
+    >>> dir = '$GAMMAPY_EXTRA/datasets/hess-crab4-hd-hap-prod2'
+    >>> data_store = DataStore.from_dir(dir)
+    >>> data_store.info()
     """
     DEFAULT_HDU_TABLE = 'hdu-index.fits.gz'
     """Default HDU table filename."""
@@ -62,7 +73,7 @@ class DataStore(object):
 
     @classmethod
     def from_files(cls, base_dir, hdu_table_filename=None, obs_table_filename=None, name=None):
-        """Construct `DataStore` from HDU and observation index table files."""
+        """Construct from HDU and observation index table files."""
         if hdu_table_filename:
             log.debug('Reading {}'.format(hdu_table_filename))
             hdu_table = HDUIndexTable.read(str(hdu_table_filename), format='fits')
@@ -85,7 +96,7 @@ class DataStore(object):
 
     @classmethod
     def from_dir(cls, base_dir, name=None):
-        """Create a `DataStore` from a directory.
+        """Create from a directory.
 
         This assumes that the HDU and observations index tables
         have the default filename.
@@ -100,7 +111,7 @@ class DataStore(object):
 
     @classmethod
     def from_config(cls, config):
-        """Create a `DataStore` from a config dict."""
+        """Create from a config dict."""
         base_dir = config['base_dir']
         name = config.get('name', cls.DEFAULT_NAME)
         hdu_table_filename = config.get('hduindx', cls.DEFAULT_HDU_TABLE)
@@ -165,13 +176,13 @@ class DataStore(object):
                 store = cls.from_name(val)
             except KeyError as e2:
                 raise ValueError('Not able to contruct DataStore using key:'
-                                 ' {0}.\nErrors\nfrom_dir: {1}\nfrom_name: {2}'
+                                 ' {}.\nErrors\nfrom_dir: {}\nfrom_name: {}'
                                  .format(val, e1, e2))
 
         return store
 
     def info(self, file=None):
-        """Print some info"""
+        """Print some info."""
         if not file:
             stream = sys.stdout
 
@@ -201,8 +212,37 @@ class DataStore(object):
             data_store=self,
         )
 
+    def obs_list(self, obs_id, skip_missing=False):
+        """Generate a `~gammapy.data.ObservationList`.
+
+        Parameters
+        ----------
+        obs_id : list
+            Observation IDs.
+        skip_missing : bool, optional
+            Skip missing observations, default: False
+
+        Returns
+        -------
+        obs : `~gammapy.data.ObservationList`
+            List of `~gammapy.data.DataStoreObservation`
+        """
+        obslist = ObservationList()
+        for _ in obs_id:
+            try:
+                obs = self.obs(_)
+            except ValueError as err:
+                if skip_missing:
+                    log.warn('Obs {} not in store, skip.'.format(_))
+                    continue
+                else:
+                    raise err
+            else:
+                obslist.append(obs)
+        return obslist
+
     def load_all(self, hdu_type=None, hdu_class=None):
-        """Load a given file type for all observations
+        """Load a given file type for all observations.
 
         Parameters
         ----------
@@ -220,7 +260,7 @@ class DataStore(object):
         return self.load_many(obs_ids=obs_ids, hdu_type=hdu_type, hdu_class=hdu_class)
 
     def load_many(self, obs_ids, hdu_type=None, hdu_class=None):
-        """Load a given file type for certain observations in an obs_table
+        """Load a given file type for certain observations in an observation table.
 
         Parameters
         ----------
@@ -243,6 +283,25 @@ class DataStore(object):
             things.append(thing)
 
         return things
+
+    def check_observations(self):
+        """Perform some sanity checks for all observations.
+
+        Returns
+        -------
+        results : OrderedDict
+            dictionary containing failure messages for all runs that fail a check.
+        """
+
+        results = OrderedDict()
+
+        # Loop over all obs_ids in obs_table
+        for obs_id in self.obs_table['OBS_ID']:
+            messages = self.obs(obs_id).check_observation()
+            if len(messages) > 0:
+                results[obs_id] = messages
+
+        return results
 
     def check_integrity(self, logger=None):
         """Check integrity, i.e. whether index and observation table match.
@@ -320,7 +379,7 @@ class DataStore(object):
         return file_available
 
     def copy_obs(self, obs_id, outdir, hdu_class=None, verbose=False, clobber=False):
-        """Create a new `~gammapy.data.DataStore` containing a subset of observations
+        """Create a new `~gammapy.data.DataStore` containing a subset of observations.
 
         Parameters
         ----------
@@ -366,7 +425,7 @@ class DataStore(object):
         subobstable.write(str(outdir / self.DEFAULT_OBS_TABLE), format='fits', overwrite=clobber)
 
     def data_summary(self, obs_id=None, summed=False):
-        """Create a summary `~astropy.table.Table` with HDU size information
+        """Create a summary `~astropy.table.Table` with HDU size information.
 
         Parameters
         ----------
@@ -387,7 +446,8 @@ class DataStore(object):
         subhdut_grpd = subhdut.group_by('OBS_ID')
         colnames = subhdut_grpd.groups[0]['HDU_CLASS'].data
         temp = np.zeros(len(colnames), dtype=int)
-        rows = list()
+
+        rows = []
         for key, group in zip(subhdut_grpd.groups.keys, subhdut_grpd.groups):
             # This is needed to get the column order right
             group.add_index('HDU_CLASS')
@@ -435,12 +495,11 @@ class DataStoreObservation(object):
         location : `~gammapy.data.HDULocation`
             HDU location
         """
-        location = self.data_store.hdu_table.hdu_location(
+        return self.data_store.hdu_table.hdu_location(
             obs_id=self.obs_id,
             hdu_type=hdu_type,
             hdu_class=hdu_class,
         )
-        return location
 
     def load(self, hdu_type=None, hdu_class=None):
         """Load data file as appropriate object.
@@ -493,14 +552,14 @@ class DataStoreObservation(object):
     # TODO: maybe the obs table row info should be put in a separate object?
     @lazyproperty
     def _obs_info(self):
-        """Observation information"""
+        """Observation information."""
         row = self.data_store.obs_table.select_obs_id(obs_id=self.obs_id)[0]
         data = OrderedDict(zip(row.colnames, row.as_void()))
         return data
 
     @lazyproperty
     def pointing_radec(self):
-        """Pointing RA / DEC sky coordinates (`~astropy.coordinates.SkyCoord`)"""
+        """Pointing RA / DEC sky coordinates (`~astropy.coordinates.SkyCoord`)."""
         info = self._obs_info
         lon, lat = info['RA_PNT'], info['DEC_PNT']
         return SkyCoord(lon, lat, unit='deg', frame='icrs')
@@ -525,14 +584,14 @@ class DataStoreObservation(object):
 
     @lazyproperty
     def pointing_altaz(self):
-        """Pointing ALT / AZ sky coordinates (`~astropy.coordinates.SkyCoord`)"""
+        """Pointing ALT / AZ sky coordinates (`~astropy.coordinates.SkyCoord`)."""
         info = self._obs_info
         alt, az = info['ALT_PNT'], info['AZ_PNT']
         return SkyCoord(az, alt, unit='deg', frame='altaz')
 
     @lazyproperty
     def pointing_zen(self):
-        """Pointing zenith angle sky (`~astropy.units.Quantity`)"""
+        """Pointing zenith angle sky (`~astropy.units.Quantity`)."""
         info = self._obs_info
         zen = info['ZEN_PNT']
         return Quantity(zen, unit='deg')
@@ -540,20 +599,20 @@ class DataStoreObservation(object):
 
     @lazyproperty
     def target_radec(self):
-        """Target RA / DEC sky coordinates (`~astropy.coordinates.SkyCoord`)"""
+        """Target RA / DEC sky coordinates (`~astropy.coordinates.SkyCoord`)."""
         info = self._obs_info
         lon, lat = info['RA_OBJ'], info['DEC_OBJ']
         return SkyCoord(lon, lat, unit='deg', frame='icrs')
 
     @lazyproperty
     def observatory_earth_location(self):
-        """Observatory location (`~astropy.coordinates.EarthLocation`)"""
+        """Observatory location (`~astropy.coordinates.EarthLocation`)."""
         info = self._obs_info
         return _earth_location_from_dict(info)
 
     @lazyproperty
     def observation_time_duration(self):
-        """Observation time duration in seconds (`~astropy.units.Quantity`)
+        """Observation time duration in seconds (`~astropy.units.Quantity`).
 
         The wall time, including dead-time.
         """
@@ -562,7 +621,7 @@ class DataStoreObservation(object):
 
     @lazyproperty
     def observation_live_time_duration(self):
-        """Live-time duration in seconds (`~astropy.units.Quantity`)
+        """Live-time duration in seconds (`~astropy.units.Quantity`).
 
         The dead-time-corrected observation time.
 
@@ -574,7 +633,7 @@ class DataStoreObservation(object):
 
     @lazyproperty
     def observation_dead_time_fraction(self):
-        """Dead-time fraction (float)
+        """Dead-time fraction (float).
 
         Defined as dead-time over observation time.
 
@@ -612,7 +671,7 @@ class DataStoreObservation(object):
         """
         raise NotImplementedError
 
-    def make_psf(self, position, energy=None, theta=None):
+    def make_psf(self, position, energy=None, rad=None):
         """Make energy-dependent PSF for a given source position.
 
         Parameters
@@ -622,8 +681,8 @@ class DataStoreObservation(object):
         energy : `~astropy.units.Quantity`
             1-dim energy array for the output PSF.
             If none is given, the energy array of the PSF from the observation is used.
-        theta : `~astropy.coordinates.Angle`
-            1-dim offset array for the output PSF.
+        rad : `~astropy.coordinates.Angle`
+            1-dim offset wrt source position array for the output PSF.
             If none is given, the offset array of the PSF from the observation is used.
 
         Returns
@@ -631,30 +690,67 @@ class DataStoreObservation(object):
         psf : `~gammapy.irf.EnergyDependentTablePSF`
             Energy dependent psf table
         """
-
         offset = position.separation(self.pointing_radec)
-        if not energy:
-            energy = self.psf.to_table_psf(theta=offset).energy
-        if not theta:
-            theta = self.psf.to_table_psf(theta=offset).offset
+        energy = energy or self.psf.to_energy_dependent_table_psf(theta=offset).energy
+        rad = rad or self.psf.to_energy_dependent_table_psf(theta=offset).rad
 
-        psf_value = self.psf.to_table_psf(theta=offset, offset=theta).evaluate(energy)
-        arf = self.aeff.evaluate(offset=offset, energy=energy)
+        if isinstance(self.psf, PSF3D):
+            # PSF3D is a table PSF, so we use the native RAD binning by default
+            # TODO: should handle this via a uniform caller API
+            psf_value = self.psf.to_energy_dependent_table_psf(theta=offset).evaluate(energy)
+        else:
+            psf_value = self.psf.to_energy_dependent_table_psf(theta=offset, rad=rad).evaluate(energy)
+
+        arf = self.aeff.data.evaluate(offset=offset, energy=energy)
         exposure = arf * self.observation_live_time_duration
 
-        psf = EnergyDependentTablePSF(energy=energy, offset=theta, exposure=exposure,
-                                      psf_value=psf_value)
+        psf = EnergyDependentTablePSF(energy=energy, rad=rad,
+                                      exposure=exposure, psf_value=psf_value)
         return psf
 
+    def check_observation(self):
+        """Perform some basic sanity checks on this observation.
 
-class ObservationList(list):
-    """List of `~gammapy.data.DataStoreObservation`
+        Returns
+        -------
+        results : list
+            List with failure messages for the checks that failed
+        """
+        messages = []
+        # Check that events table is not empty
+        if len(self.events.table) == 0:
+            messages.append('events table empty')
+        # Check that thresholds are meaningful for aeff
+        if self.aeff.meta['LO_THRES'] >= self.aeff.meta['HI_THRES']:
+            messages.append('LO_THRES >= HI_THRES in effective area meta data')
+        # Check that maximum value of aeff is greater than zero
+        if np.max(self.aeff.data.data) <= 0:
+            messages.append('maximum entry of effective area table <= 0')
+        # Check that maximum value of edisp matrix is greater than zero
+        if np.max(self.edisp.data.data) <= 0:
+            messages.append('maximum entry of energy dispersion table <= 0')
+        # Check that thresholds are meaningful for psf
+        if self.psf.energy_thresh_lo >= self.psf.energy_thresh_hi:
+            messages.append('LO_THRES >= HI_THRES in psf meta data')
 
-    Could be extended to hold a more generic class of observations
+        return messages
+
+
+class ObservationList(UserList):
+    """List of `~gammapy.data.DataStoreObservation`.
+
+    Could be extended to hold a more generic class of observations.
     """
 
-    def make_psf(self, position, energy=None, theta=None):
-        """Make energy-dependent mean PSF for a given position and a set of observations.
+    def __str__(self):
+        s = self.__class__.__name__ + '\n'
+        s += 'Number of observations: {}\n'.format(len(self))
+        for obs in self:
+            s += str(obs)
+        return s
+
+    def make_mean_psf(self, position, energy=None, rad=None):
+        """Compute mean energy-dependent PSF.
 
         Parameters
         ----------
@@ -662,30 +758,82 @@ class ObservationList(list):
             Position at which to compute the PSF
         energy : `~astropy.units.Quantity`
             1-dim energy array for the output PSF.
-            If none is given, the energy array of the PSF from the first observation is used.
-        theta : `~astropy.coordinates.Angle`
-            1-dim offset array for the output PSF.
-            If none is given, the energy array of the PSF from the first observation is used.
+            If none is given, the energy array of the PSF from the first
+            observation is used.
+        rad : `~astropy.coordinates.Angle`
+            1-dim offset wrt source position array for the output PSF.
+            If none is given, the energy array of the PSF from the first
+            observation is used.
 
         Returns
         -------
         psf : `~gammapy.irf.EnergyDependentTablePSF`
             Mean PSF
         """
+        psf = self[0].make_psf(position, energy, rad)
 
-        psf = self[0].make_psf(position, energy, theta)
-        if not theta:
-            theta = psf.offset
-
+        rad = rad or psf.rad
+        energy = energy or psf.energy
         exposure = psf.exposure
         psf_value = psf.psf_value.T * psf.exposure
 
         for obs in self[1:]:
-            psf = obs.make_psf(position, energy, theta)
+            psf = obs.make_psf(position, energy, rad)
             exposure += psf.exposure
             psf_value += psf.psf_value.T * psf.exposure
 
         psf_value /= exposure
-        psf_tot = EnergyDependentTablePSF(energy=energy, offset=theta, exposure=exposure,
+        psf_tot = EnergyDependentTablePSF(energy=energy, rad=rad,
+                                          exposure=exposure,
                                           psf_value=psf_value.T)
         return psf_tot
+
+    def make_mean_edisp(self, position, e_true, e_reco,
+                        low_reco_threshold=Energy(0.002, "TeV"),
+                        high_reco_threshold=Energy(150, "TeV")):
+        """Compute mean energy dispersion.
+
+        Compute the mean edisp of a set of observations j at a given position
+
+        The stacking is implemented in :func:`~gammapy.irf.IRFStacker.stack_edisp`
+
+        Parameters
+        ----------
+        position : `~astropy.coordinates.SkyCoord`
+            Position at which to compute the mean EDISP
+        e_true : `~gammapy.utils.energy.EnergyBounds`
+            True energy axis
+        e_reco : `~gammapy.utils.energy.EnergyBounds`
+            Reconstructed energy axis
+        low_reco_threshold : `~gammapy.utils.energy.Energy`
+            low energy threshold in reco energy, default 0.002 TeV
+        high_reco_threshold : `~gammapy.utils.energy.Energy`
+            high energy threshold in reco energy , default 150 TeV
+
+        Returns
+        -------
+        stacked_edisp : `~gammapy.irf.EnergyDispersion`
+            Stacked EDISP for a set of observation
+        """
+        list_aeff = []
+        list_edisp = []
+        list_livetime = []
+        list_low_threshold = [low_reco_threshold] * len(self)
+        list_high_threshold = [high_reco_threshold] * len(self)
+
+        for obs in self:
+            offset = position.separation(obs.pointing_radec)
+            list_aeff.append(obs.aeff.to_effective_area_table(offset,
+                                                              energy=e_true))
+            list_edisp.append(obs.edisp.to_energy_dispersion(offset,
+                                                             e_reco=e_reco,
+                                                             e_true=e_true))
+            list_livetime.append(obs.observation_live_time_duration)
+
+        irf_stack = IRFStacker(list_aeff=list_aeff, list_edisp=list_edisp,
+                               list_livetime=list_livetime,
+                               list_low_threshold=list_low_threshold,
+                               list_high_threshold=list_high_threshold)
+        irf_stack.stack_edisp()
+
+        return irf_stack.stacked_edisp

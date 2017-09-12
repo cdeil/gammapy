@@ -45,8 +45,7 @@ def difference_of_gauss_kernel(radius, scale_step, n_sigmas=8):
 
 
 class CWT(object):
-    """
-    Continuous wavelet transform.
+    """Continuous wavelet transform.
 
     TODO: describe algorithm (modify the words below)
 
@@ -56,21 +55,21 @@ class CWT(object):
     transform values under the given significance threshold are rejected. This gives us
     a multiscale support. Then, using the reconstruction by continuous wavelet packets,
     we obtain a filtered image yielding the detected sources.
-    To compute the threshold map for a given scale a, the standard EGRET diffuse
+    To compute the threshold image for a given scale a, the standard EGRET diffuse
     background model to which was added the flux of the extragalactic background,
     and the exposure for the considered energy range were used.
 
     Parameters
     ----------
-    kernels : '~gammapy.detect.CWTKernels'
+    kernels : `~gammapy.detect.CWTKernels`
         Kernels for the algorithm.
     max_iter : int, optional (default 10)
         The maximum number of iterations of the CWT algorithm.
-    tol : double, optional (default 1e-5)
+    tol : float, optional (default 1e-5)
         Tolerance for stopping criterion.
-    significance_threshold : double, optional (default 3.0)
+    significance_threshold : float, optional (default 3.0)
         Measure of statistical significance.
-    significance_island_threshold : double, optional (default None)
+    significance_island_threshold : float, optional (default None)
         Measure is used for cleaning of isolated pixel islands
         that are slightly above ``significance_threshold``.
     remove_isolated : boolean, optional (default True)
@@ -102,8 +101,7 @@ class CWT(object):
         self.previous_variance = None
 
     def _execute_iteration(self, data):
-        """
-        Do one iteration of the algorithm.
+        """Do one iteration of the algorithm.
 
         Parameters
         ----------
@@ -115,8 +113,7 @@ class CWT(object):
         self._inverse_transform(data=data)
 
     def _transform(self, data):
-        """
-        Do the transform itself.
+        """Do the transform itself.
 
         The transform is made by using `scipy.signal.fftconvolve`.
 
@@ -149,8 +146,7 @@ class CWT(object):
         log.debug('Approximate background sum: {0:.4f}'.format(data._approx_bkg.sum()))
 
     def _compute_support(self, data):
-        """
-        Compute the multiresolution support with hard sigma clipping.
+        """Compute the multiresolution support with hard sigma clipping.
 
         Imposing a minimum significance on a connected region of significant pixels
         (i.e. source detection).
@@ -203,16 +199,16 @@ class CWT(object):
                     # island threshold, remove significant pixels island from support
                     struct_signif = significance[idx_scale][coords]
                     if struct_signif.max() < self.significance_island_threshold:
-                        log.debug('Remove significant pixels island {0} from support'.format(struct_label + 1))
+                        log.debug('Remove significant pixels island {} from support'.format(struct_label + 1))
                         mask[coords] = False
 
             log.debug('Update support for scale {:.2f}'.format(self.kernels.scales[idx_scale]))
             data._support[idx_scale] |= mask
-        log.debug('Support sum: {0}'.format(data._support.sum()))
+
+        log.debug('Support sum: {}'.format(data._support.sum()))
 
     def _inverse_transform(self, data):
-        """
-        Do the inverse transform (reconstruct the image).
+        """Do the inverse transform (reconstruct the image).
 
         TODO: describe better what this does.
 
@@ -228,8 +224,7 @@ class CWT(object):
         log.debug('Model max: {:.4f}'.format(data._model.max()))
 
     def _is_converged(self, data):
-        """
-        Check if the algorithm has converged on current iteration.
+        """Check if the algorithm has converged on current iteration.
 
         TODO: document metric used, but not super important.
 
@@ -261,8 +256,9 @@ class CWT(object):
         return variance_ratio < self.tol
 
     def analyze(self, data):
-        """
-        Run iterative filter peak algorithm. The algorithm modifies the original data.
+        """Run iterative filter peak algorithm.
+
+        The algorithm modifies the original data.
 
         Parameters
         ----------
@@ -273,7 +269,7 @@ class CWT(object):
             self.history = [copy.deepcopy(data)]
 
         for n_iter in range(self.max_iter):
-            log.info('************ Start iteration {0} ************'.format(n_iter + 1))
+            log.info('************ Start iteration {} ************'.format(n_iter + 1))
             self._execute_iteration(data=data)
             if self.history is not None:
                 log.debug('Save current data')
@@ -283,22 +279,21 @@ class CWT(object):
                 break
 
         if converge_answer:
-            log.info('Convergence reached at iteration {0}'.format(n_iter + 1))
+            log.info('Convergence reached at iteration {}'.format(n_iter + 1))
         else:
-            log.info('Convergence not formally reached at iteration {0}'.format(n_iter + 1))
+            log.info('Convergence not formally reached at iteration {}'.format(n_iter + 1))
 
 
 class CWTKernels(object):
-    """
-    Conduct arrays of kernels and scales for CWT algorithm.
+    """Conduct arrays of kernels and scales for CWT algorithm.
 
     Parameters
     ----------
     n_scale : int
         Number of scales.
-    min_scale : double
+    min_scale : float
         First scale used.
-    step_scale : double
+    step_scale : float
         Base scaling factor.
     old : boolean (default False)
         DEBUG attribute. If False, use astropy MaxicanHat kernels for kernel_base.
@@ -307,16 +302,16 @@ class CWTKernels(object):
     ----------
     n_scale : int
         Number of scales considered.
-    min_scale : double
+    min_scale : float
         First scale used.
-    step_scale : double
+    step_scale : float
         Base scaling factor.
-    scales : '~numpy.ndarray'
+    scales : `~numpy.ndarray`
         Grid of scales.
     kern_base : dict
         Dictionary of scale powers as keys and 2D kernel arrays.
         (mexican hat) as values
-    kern_approx : '~numpy.ndarray'
+    kern_approx : `~numpy.ndarray`
         2D Gaussian kernel array from maximum scale.
 
     Examples
@@ -362,8 +357,7 @@ class CWTKernels(object):
         self.kern_approx = Gaussian2DKernel(max_scale).array
 
     def _info(self):
-        """
-        Return information about the object as a dict.
+        """Return information about the object as a dict.
 
         Returns
         -------
@@ -379,16 +373,17 @@ class CWTKernels(object):
         info_dict['Kernels approx width'] = len(self.kern_approx)
         info_dict['Kernels approx sum'] = self.kern_approx.sum()
         info_dict['Kernels approx max'] = self.kern_approx.max()
+
         for idx_scale, scale in enumerate(self.scales):
-            info_dict['Kernels base width for {0} scale'.format(scale)] = len(self.kern_base[idx_scale])
-            info_dict['Kernels base sum for {0} scale'.format(scale)] = self.kern_base[idx_scale].sum()
-            info_dict['Kernels base max for {0} scale'.format(scale)] = self.kern_base[idx_scale].max()
+            info_dict['Kernels base width for {} scale'.format(scale)] = len(self.kern_base[idx_scale])
+            info_dict['Kernels base sum for {} scale'.format(scale)] = self.kern_base[idx_scale].sum()
+            info_dict['Kernels base max for {} scale'.format(scale)] = self.kern_base[idx_scale].max()
+
         return info_dict
 
     @property
     def info_table(self):
-        """
-        Summary info table about the object.
+        """Summary info table about the object.
 
         Returns
         -------
@@ -408,8 +403,9 @@ class CWTKernels(object):
 
 
 class CWTData(object):
-    """
-    Images for CWT algorithm. Contains also input counts and background.
+    """Images for CWT algorithm.
+
+    Contains also input counts and background.
 
     Parameters
     ----------
@@ -422,12 +418,11 @@ class CWTData(object):
 
     Examples
     --------
-    >>> import os
-    >>> from astropy.io import fits
+    >>> from gammapy.image import SkyImage
     >>> from gammapy.detect import CWTData
-    >>> filename = os.environ['GAMMAPY_EXTRA'] + '/datasets/fermi_survey/all.fits.gz'
-    >>> image = SkyImage.read(filename, extname='COUNTS')
-    >>> background = SkyImage.read(filename, extname='BACKGROUND')
+    >>> filename = '$GAMMAPY_EXTRA/datasets/fermi_survey/all.fits.gz'
+    >>> image = SkyImage.read(filename, hdu='COUNTS')
+    >>> background = SkyImage.read(filename, hdu='BACKGROUND')
     >>> data = CWTData(counts=image, background=background, n_scale=2)
     """
 
@@ -449,62 +444,65 @@ class CWTData(object):
 
     @property
     def counts(self):
-        """2D counts input `~gammapy.image.SkyImage` image."""
+        """2D counts input image (`~gammapy.image.SkyImage`)."""
         return SkyImage(name='counts', data=self._counts, wcs=copy.deepcopy(self._wcs))
 
     @property
     def background(self):
-        """2D background input `~gammapy.image.SkyImage` image."""
+        """2D background input image (`~gammapy.image.SkyImage`)."""
         return SkyImage(name='background', data=self._background, wcs=copy.deepcopy(self._wcs))
 
     @property
     def model(self):
-        """
-        2D `~gammapy.image.SkyImage` image. Positive version of
-        transform_2d image. Primordial initialized by zero array.
+        """2D model image (`~gammapy.image.SkyImage`).
+
+        Positive version of transform_2d image.
+        Primordial initialized by zero array.
         """
         return SkyImage(name='model', data=self._model, wcs=self._wcs)
 
     @property
     def approx(self):
-        """
-        2D `~gammapy.image.SkyImage` image. In the course of iterations
-        updated by convolution of ``counts - model - background`` with ``kern_approx``
+        """2D approx ??? image (`~gammapy.image.SkyImage`).
+
+        In the course of iterations updated by convolution of
+        ``counts - model - background`` with ``kern_approx``
         Primordial initialized by zero array.
         """
         return SkyImage(name='approx', data=self._approx, wcs=self._wcs)
 
     @property
     def approx_bkg(self):
-        """
-        2D `~gammapy.image.SkyImage` image. In the course of iterations
-        updated by convolution of ``background`` with ``kern_approx``.
+        """2D approx bkg image (`~gammapy.image.SkyImage`).
+
+        In the course of iterations updated by convolution of ``background`` with ``kern_approx``.
         Primordial initialized by zero array.
         """
         return SkyImage(name='approx_bkg', data=self._approx_bkg, wcs=self._wcs)
 
     @property
     def transform_2d(self):
-        """
-        2D `~gammapy.image.SkyImage` image. Created from transform_3d by summarize
-        values per 0 axes. Primordial initialized by zero array.
+        """2D transform ??? image (`~gammapy.image.SkyImage`).
+
+        Created from transform_3d by summarize values per 0 axes.
+        Primordial initialized by zero array.
         """
         return SkyImage(name='transform_2d', data=self._transform_2d, wcs=self._wcs)
 
     @property
     def support_2d(self):
-        """
-        2D '~gammapy.cube.SkyCube' cube exclusion mask. Created from support_3d
-        by OR-operation per 0 axis.
+        """2D cube exclusion mask (`~gammapy.cube.SkyCube`).
+
+        Created from support_3d by OR-operation per 0 axis.
         """
         support_2d = (self._support.sum(0) > 0)
         return SkyImage(name='support_2d', data=support_2d, wcs=self._wcs)
 
     @property
     def residual(self):
-        """
-        2D `~gammapy.image.SkyImage` image. Calculate as
-        ``counts - model - approx``.
+        """2D residual image (`~gammapy.image.SkyImage`).
+
+        Calculate as ``counts - model - approx``.
         """
         residual = self._counts - (self._model + self._approx)
         return SkyImage(name='residual', data=residual, wcs=self._wcs)
@@ -518,8 +516,9 @@ class CWTData(object):
 
     @property
     def transform_3d(self):
-        """
-        3D `~gammapy.cube.SkyCube` cube. Primordial initialized by zero array. In the course of
+        """3D transform ??? cube (`~gammapy.cube.SkyCube`).
+
+        Primordial initialized by zero array. In the course of
         iterations updated by convolution of ``counts - total_background`` with kernel
         for each scale (``total_background = model + background + approx``).
         """
@@ -527,8 +526,9 @@ class CWTData(object):
 
     @property
     def error(self):
-        """
-        3D `~gammapy.cube.SkyCube` cube. Primordial initialized by zero array.
+        """3D error cube (`~gammapy.cube.SkyCube`).
+
+        Primordial initialized by zero array.
         In the course of iterations updated by convolution of ``total_background``
         with kernel^2 for each scale.
         """
@@ -536,14 +536,15 @@ class CWTData(object):
 
     @property
     def support_3d(self):
-        """
-        3D '~gammapy.cube.SkyCube' cube exclusion mask. Primordial initialized by zero array.
+        """3D support (exclusion) cube (`~gammapy.cube.SkyCube`).
+
+        Primordial initialized by zero array.
         """
         return SkyImage(name='support_3d', data=self._support, wcs=self._wcs)
 
     @property
     def max_scale_image(self):
-        """Compute the maximum scale image as '~gammapy.image.SkyImage'."""
+        """Maximum scale image (`~gammapy.image.SkyImage`)."""
         # Previous version:
         # idx_scale_max = np.argmax(self._transform_3d, axis=0)
         # return kernels.scales[idx_scale_max] * (self._support.sum(0) > 0)
@@ -566,45 +567,45 @@ class CWTData(object):
         return data
 
     def images(self):
-        """
-        Return all the images in a dict.
+        """All the images in a dict.
 
         Returns
         -------
-        images : '~collections.OrderedDict'
+        images : `~collections.OrderedDict`
             Dictionary with keys {'counts', 'background', 'model', 'approx',
-            'approx_bkg', 'transform_2d', 'maximal', 'support_2d'} and 2D `~numpy.ndarray` images as values.
+            'approx_bkg', 'transform_2d', 'maximal', 'support_2d'}
+            and 2D `~numpy.ndarray` images as values.
         """
-        images = OrderedDict(counts=self.counts,
-                             background=self.background,
-                             model=self.model,
-                             approx=self.approx,
-                             approx_bkg=self.approx_bkg,
-                             transform_2d=self.transform_2d,
-                             model_plus_approx=self.model_plus_approx,
-                             residual=self.residual,
-                             maximal=self.max_scale_image,
-                             support_2d=self.support_2d)
-        return images
+        return OrderedDict(
+            counts=self.counts,
+            background=self.background,
+            model=self.model,
+            approx=self.approx,
+            approx_bkg=self.approx_bkg,
+            transform_2d=self.transform_2d,
+            model_plus_approx=self.model_plus_approx,
+            residual=self.residual,
+            maximal=self.max_scale_image,
+            support_2d=self.support_2d,
+        )
 
     def cubes(self):
-        """
-        Return all the cubes in a dict.
+        """All the cubes in a dict.
 
         Returns
         -------
-        cubes : '~collections.OrderedDict'
+        cubes : `~collections.OrderedDict`
             Dictionary with keys {'transform_3d', 'error', 'support_3d'} and 3D
             `~numpy.ndarray` cubes as values.
         """
-        cubes = OrderedDict(transform_3d=self.transform_3d,
-                            error=self.error,
-                            support=self.support_3d)
-        return cubes
+        return OrderedDict(
+            transform_3d=self.transform_3d,
+            error=self.error,
+            support=self.support_3d,
+        )
 
     def _metrics_info(self, data, name):
-        """
-        Compute variance, mean, find max and min values and compute sum for given data.
+        """Compute variance, mean, find max and min values and compute sum for given data.
 
         Parameters
         ----------
@@ -632,7 +633,8 @@ class CWTData(object):
         return info
 
     def image_info(self, name):
-        """
+        """Compute image info.
+
         Compute variance, mean, find max and min values and compute sum for image with given name.
         Return that information about the image.
 
@@ -645,7 +647,7 @@ class CWTData(object):
 
         Returns
         -------
-        table : `~astropy.Table`
+        table : `~astropy.table.Table`
             Information about the object.
         """
         if name not in self.images():
@@ -667,7 +669,8 @@ class CWTData(object):
         return Table(rows=rows, names=['Metrics', 'Source'])
 
     def cube_info(self, name, per_scale=False):
-        """
+        """Compute cube info.
+
         Compute variance, mean, find max and min values and compute sum for image with given name.
         Return that information about the image.
 
@@ -725,8 +728,7 @@ class CWTData(object):
 
     @property
     def info_table(self):
-        """
-        Information about all the images and cubes.
+        """Information about all the images and cubes.
 
         Returns
         -------
@@ -744,8 +746,7 @@ class CWTData(object):
         return Table(rows=rows, names=columns)
 
     def write(self, filename, overwrite=False):
-        """
-        Save results to file.
+        """Save results to FITS file.
 
         Parameters
         ----------

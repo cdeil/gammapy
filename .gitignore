@@ -20,6 +20,7 @@ _build
 
 # Pytest
 .cache
+v
 
 # Packages/installer info
 *.egg
@@ -34,6 +35,7 @@ sdist
 develop-eggs
 .installed.cfg
 distribute-*.tar.gz
+.eggs
 
 # Other
 .*.swp
@@ -65,4 +67,5 @@ dev/crab
 # Data files and images are usually generated
 *.png
 *.fits
+*.fits.gz
 *.root

@@ -11,22 +11,20 @@
 .. _Numpy: http://www.numpy.org/
 .. _Astropy: http://astropy.org
 .. _affiliated package: http://www.astropy.org/affiliated/index.html
+.. _regions: http://astropy-regions.readthedocs.io
 .. _reproject: http://reproject.readthedocs.io
 .. _photutils: http://photutils.readthedocs.io
 .. _astroplan: http://astroplan.readthedocs.io
 .. _gwcs: http://gwcs.readthedocs.io
-.. _wcsaxes: https://github.com/astrofrog/wcsaxes
 .. _iminuit: https://github.com/iminuit/iminuit
 .. _probfit: https://github.com/iminuit/probfit
 .. _h5py: http://www.h5py.org/
 .. _naima: https://github.com/zblz/naima
 .. _ROOT: https://root.cern.ch/drupal/
 .. _rootpy: http://www.rootpy.org/
-.. _Kapteyn: http://www.astro.rug.nl/software/kapteyn/
 .. _Sherpa: http://cxc.cfa.harvard.edu/sherpa/
 .. _CIAO: http://cxc.cfa.harvard.edu/ciao/
 .. _Chandra X-ray observatory (CXC): http://cxc.harvard.edu/
-.. _imfun: http://code.google.com/p/image-funcut/
 .. _aplpy: http://aplpy.github.io
 .. _matplotlib: http://matplotlib.org
 .. _pandas: http://pandas.pydata.org
@@ -38,9 +36,6 @@
 .. _emcee: http://dan.iel.fm/emcee/current/
 .. _ctapipe: https://github.com/cta-observatory/ctapipe
 .. _click: http://click.pocoo.org/
-.. _flask: http://flask.pocoo.org/
-.. _TevCat: http://tevcat.uchicago.edu/
-.. _pytevcat: https://github.com/akira-okumura/PyTeVCat
 .. _pycrflux: https://github.com/akira-okumura/pycrflux
 .. _act-analysis: https://bitbucket.org/kosack/act-analysis
 .. _VHEObserverTools: https://github.com/kialio/VHEObserverTools
@@ -54,6 +49,9 @@
 .. _NaN: https://en.wikipedia.org/wiki/NaN
 
 .. _MPIK Heidelberg: http://www.mpi-hd.mpg.de/mpi/en/start/
+.. _APC Paris: http://www.apc.univ-paris7.fr/
+.. _Paris Observatory: https://www.obspm.fr
+
 .. _Python for gamma-ray astronomy 2015: http://gammapy.github.io/PyGamma15/
 
 .. _CTA: https://www.cta-observatory.org/
@@ -72,7 +70,7 @@
 .. _Martin Raue: https://twitter.com/_rmrtn
 .. _Christoph Deil: https://github.com/cdeil
 
-.. _GSoC 2015: https://www.google-melange.com/gsoc/homepage/google/gsoc2015
+.. _Google Summer of Code: https://summerofcode.withgoogle.com/
 .. _Manuel Paz Arribas GSoC 2015 on observation handling and cube background modeling: http://mapaz-gsoc2015-blog.blogspot.de/
 .. _Olga Vorokh GSoC 2016 on image analysis and source detection: http://alcyonegammapy.blogspot.de/
 .. _Gammapy poster and proceeding at ICRC 2015: https://indico.cern.ch/event/344485/session/142/contribution/695
@@ -89,8 +87,10 @@
 .. _Gammapy project summary on Open HUB: https://www.openhub.net/p/gammapy
 .. _Gammapy page on PyPI: https://pypi.python.org/pypi/gammapy
 .. _Gammapy contributors page on Github: https://github.com/gammapy/gammapy/graphs/contributors
-.. _Slack: https://slack.com/
 .. _Gammapy on Slack: https://gammapy.slack.com
+
+.. _Slack: https://slack.com
+.. _PyPI: https://pypi.python.org
 
 .. _scientific Python stack: http://www.scipy.org/about.html
 
@@ -103,3 +103,5 @@
 .. _RMF: http://heasarc.gsfc.nasa.gov/docs/heasarc/caldb/docs/memos/cal_gen_92_002/cal_gen_92_002.html#tth_sEc3.1
 
 .. _Github clone URL help article: https://help.github.com/articles/which-remote-url-should-i-use/
+
+.. _Gammapy tutorial notebooks: https://nbviewer.jupyter.org/github/gammapy/gammapy-extra/blob/master/index.ipynb

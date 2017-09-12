@@ -2,12 +2,24 @@
 """Fermi datasets.
 """
 from __future__ import absolute_import, division, print_function, unicode_literals
+from collections import OrderedDict
+import warnings
+from astropy import units as u
 from astropy.io import fits
 from astropy.table import Table
 from astropy.utils.data import download_file
+from astropy.utils import lazyproperty
 from .core import gammapy_extra
+from ..data import EventList
+from ..cube import SkyCube
+from ..cube.healpix import SkyCubeHealpix
+from ..irf import EnergyDependentTablePSF
+from ..utils.scripts import make_path
+from ..spectrum.models import TableModel
+from ..catalog.gammacat import NoDataAvailableError
 
 __all__ = [
+    'FermiLATDataset',
     'FermiGalacticCenter',
     'FermiVelaRegion',
     'fetch_fermi_diffuse_background_model',
@@ -32,7 +44,6 @@ def fetch_fermi_diffuse_background_model(filename='gll_iem_v02.fit'):
 
     url = BASE_URL + filename
     filename = download_file(url, cache=True)
-
     return filename
 
 
@@ -48,7 +59,7 @@ class FermiGalacticCenter(object):
     def filenames():
         """Dictionary of available file names."""
         base_dir = gammapy_extra.dir / 'test_datasets/unbundled/fermi'
-        result = dict()
+        result = OrderedDict()
         result['psf'] = str(base_dir / 'psf.fits')
         result['counts'] = str(base_dir / 'fermi_counts.fits.gz')
         result['diffuse_model'] = str(base_dir / 'gll_iem_v02_cutout.fits')
@@ -74,14 +85,14 @@ class FermiGalacticCenter(object):
         """Diffuse model (`~gammapy.data.SkyCube`)"""
         from ..cube import SkyCube
         filename = FermiGalacticCenter.filenames()['diffuse_model']
-        return SkyCube.read(filename)
+        return SkyCube.read(filename, format='fermi-background')
 
     @staticmethod
     def exposure_cube():
         """Exposure cube (`~gammapy.data.SkyCube`)"""
         from ..cube import SkyCube
         filename = FermiGalacticCenter.filenames()['exposure_cube']
-        return SkyCube.read(filename)
+        return SkyCube.read(filename, format='fermi-exposure')
 
 
 class FermiVelaRegion(object):
@@ -95,10 +106,9 @@ class FermiVelaRegion(object):
     @staticmethod
     def filenames():
         """Dictionary of available file names."""
-
         base_dir = gammapy_extra.dir / 'datasets/vela_region'
 
-        result = dict()
+        result = OrderedDict()
         result['counts_cube'] = str(base_dir / 'counts_vela.fits')
         result['exposure_cube'] = str(base_dir / 'exposure_vela.fits')
         result['background_image'] = str(base_dir / 'background_vela.fits')
@@ -134,16 +144,17 @@ class FermiVelaRegion(object):
         """Diffuse model (`~gammapy.data.SkyCube`)"""
         from ..cube import SkyCube
         filename = FermiVelaRegion.filenames()['diffuse_model']
-        return SkyCube.read(filename)
+        return SkyCube.read(filename, format='fermi-background')
 
     @staticmethod
     def background_image():
-        """Predicted background counts image (`~astropy.io.fits.PrimaryHDU`).
+        """Predicted background counts image (`~gammapy.image.SkyImage`).
 
         Based on the Fermi Diffuse model (see class docstring).
         """
+        from ..image import SkyImage
         filename = FermiVelaRegion.filenames()['background_image']
-        return fits.open(filename)[0]
+        return SkyImage.read(filename)
 
     @staticmethod
     def predicted_image():
@@ -172,7 +183,7 @@ class FermiVelaRegion(object):
         """Exposure cube (`~gammapy.data.SkyCube`)."""
         from ..cube import SkyCube
         filename = FermiVelaRegion.filenames()['exposure_cube']
-        return SkyCube.read(filename)
+        return SkyCube.read(filename, format='fermi-exposure')
 
     @staticmethod
     def livetime_cube():
@@ -210,7 +221,7 @@ def load_lat_psf_performance(performance_file):
     filename = gammapy_extra.filename('test_datasets/unbundled/fermi//fermi_irf_data.fits')
     hdus = fits.open(filename)
 
-    perf_files = dict()
+    perf_files = OrderedDict()
     perf_files['P7REP_SOURCE_V15_68'] = hdus[1]
     perf_files['P7REP_SOURCE_V15_95'] = hdus[4]
     perf_files['P7SOURCEV6_68'] = hdus[3]
@@ -224,3 +235,163 @@ def load_lat_psf_performance(performance_file):
     table['containment_angle'].unit = 'deg'
 
     return table
+
+
+class FermiLATDataset(object):
+    """Fermi dataset container class, with lazy data access.
+
+    Parameters
+    ----------
+    filename : str
+        Filename of the yaml file that specifies the data filenames.
+    """
+
+    def __init__(self, filename):
+        import yaml
+        filename = make_path(filename)
+        self._path = filename.parents[0].resolve()
+        self.config = yaml.load(open(str(filename), 'r'))
+
+    @property
+    def name(self):
+        """Name of the dataset"""
+        return self.config['name']
+
+    def validate(self):
+        raise NotImplementedError
+
+    @lazyproperty
+    def filenames(self):
+        """Absolute path filenames."""
+        filenames = OrderedDict()
+        filenames_config = self.config['filenames']
+
+        # merge with base path
+        for _ in filenames_config:
+            filenames[_] = str(self._path / filenames_config[_])
+
+        filenames['galdiff'] = str(make_path('$FERMI_DIFFUSE_DIR/gll_iem_v06.fits'))
+        return filenames
+
+    @lazyproperty
+    def exposure(self):
+        """Exposure cube.
+
+        Returns
+        -------
+        cube : `~gammapy.cube.SkyCube` or `~gammapy.cube.SkyCubeHealpix`
+            Exposure cube.
+        """
+        filename = self.filenames['exposure']
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                cube = SkyCube.read(filename, format='fermi-exposure')
+        except (ValueError, KeyError):
+            cube = SkyCubeHealpix.read(filename, format='fermi-exposure')
+        cube.name = 'exposure'
+        # TODO: check why fixing the unit is needed
+        cube.data = u.Quantity(cube.data.value, 'cm2 s')
+        return cube
+
+    @lazyproperty
+    def counts(self):
+        """Counts cube.
+
+        Returns
+        -------
+        cube : `~gammapy.cube.SkyCube` or `~gammapy.cube.SkyCubeHealpix`
+            Counts cube
+        """
+        try:
+            filename = self.filenames['counts']
+        except KeyError:
+            raise NoDataAvailableError('Counts cube not available.')
+
+        try:
+            cube = SkyCube.read(filename, format='fermi-counts')
+        except (ValueError, KeyError):
+            from ..cube.healpix import SkyCubeHealpix
+            cube = SkyCubeHealpix.read(filename, format='fermi-counts')
+
+        cube.name = 'counts'
+        return cube
+
+    @lazyproperty
+    def background(self):
+        """Predicted total background counts (`~gammapy.cube.SkyCube`)."""
+        try:
+            filename = self.filenames['background']
+        except KeyError:
+            raise NoDataAvailableError('Predicted background counts cube not available.')
+
+        cube = SkyCube.read(filename, format='fermi-counts')
+        cube.name = 'background'
+        return cube
+
+    @lazyproperty
+    def galactic_diffuse(self):
+        """Diffuse galactic model (`~gammapy.cube.SkyCube`)."""
+        try:
+            filename = self.filenames['galdiff']
+            cube = SkyCube.read(filename, format='fermi-background')
+            cube.name = 'galactic diffuse'
+            return cube
+        except IOError:
+            raise NoDataAvailableError('Fermi galactic diffuse model cube not available. '
+                                       'Please set $FERMI_DIFFUSE_DIR environment variable')
+
+    @lazyproperty
+    def isotropic_diffuse(self):
+        """Isotropic diffuse background model table.
+
+        Returns
+        -------
+        spectral_model : `~gammapy.spectrum.models.TableModel`
+            Isotropic diffuse background model.
+        """
+        table = self._read_iso_diffuse_table()
+
+        background_isotropic = TableModel(table['Energy'].quantity,
+                                          table['Flux'].quantity)
+
+        return background_isotropic
+
+    def _read_iso_diffuse_table(self):
+        filename = self.filenames['isodiff']
+        table = Table.read(filename, format='ascii')
+
+        table.rename_column('col1', 'Energy')
+        table['Energy'].unit = 'MeV'
+
+        table.rename_column('col2', 'Flux')
+        table['Flux'].unit = '1 / (cm2 MeV s sr)'
+
+        table.rename_column('col3', 'Flux_Err')
+        table['Flux_Err'].unit = '1 / (cm2 MeV s sr)'
+        return table
+
+    @property
+    def events(self):
+        """Event list (`~gammapy.data.EventList`)."""
+        return EventList.read(self.filenames['events'])
+
+    @property
+    def psf(self):
+        """PSF (`~gammapy.irf.EnergyDependentTablePSF`)."""
+        return EnergyDependentTablePSF.read(self.filenames['psf'])
+
+    def info(self):
+        """Print summary info about the dataset."""
+        print(self)
+
+    def __str__(self):
+        """Summary info string about the dataset."""
+        info = self.__class__.__name__
+        info += '\n\n\tname: {name} \n\n'.format(name=self.name)
+        info += 'Filenames:\n\n'
+        for name in sorted(self.config['filenames']):
+            filename = self.config['filenames'][name]
+            info += "\t{name:8s} : {filename}\n".format(name=name, filename=filename)
+
+        return info

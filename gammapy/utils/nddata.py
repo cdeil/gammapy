@@ -1,79 +1,53 @@
 # Licensed under a 3-clause BSD style license - see LICENSE.rst
-
+"""Utility functions and classes for n-dimensional data and axes.
+"""
 from __future__ import absolute_import, division, print_function, unicode_literals
 import itertools
 import numpy as np
-import abc
-import copy
-from ..extern.bunch import Bunch
 from astropy.units import Quantity
-from astropy.table import Table, Column
-from astropy.io import fits
-from astropy.extern import six
+from ..extern.bunch import Bunch
 from .array import array_stats_str
-from .scripts import make_path
-from .fits import table_to_fits_table, fits_table_to_table
 
 __all__ = [
     'NDDataArray',
     'DataAxis',
     'BinnedDataAxis',
+    'sqrt_space',
 ]
 
-# Note: test for this class are implemented in
-# gammapy/irf/tests/test_effective_area2.py.
 
-six.add_metaclass(abc.ABCMeta)
 class NDDataArray(object):
     """ND Data Array Base class
 
-    This is an abstract base class for n-dimensional data arrays. It handles
-    interpolation and I/O. See :ref:`use-nddata`.
-    """
-    axis_names = ()
-    """Axis names. This specifies the axis order"""
+    for usage examples see :gp-extra-notebook:`nddata_demo`
 
-    interp_kwargs = dict(bounds_error=False)
-    """Interpolation kwargs used to initialize the
+    Parameters
+    ----------
+    axes : list
+        List of `~gammapy.utils.nddata.DataAxis`
+    data : `~astropy.units.Quantity`
+        Data
+    meta : dict
+        Meta info
+    interp_kwargs : dict
+        TODO
+    """
+    default_interp_kwargs = dict(bounds_error=False)
+    """Default interpolation kwargs used to initialize the
     `scipy.interpolate.RegularGridInterpolator`.  The interpolation behaviour
     of an individual axis ('log', 'linear') can be passed to the axis on
     initialization."""
 
-    def __init__(self, **kwargs):
+    def __init__(self, axes, data=None, meta=None,
+                 interp_kwargs=None):
 
-        # TODO : Dynamically generate function signature
-        # https://github.com/astropy/astropy/blob/ffc0a89b2c42fd440eb19bcb2f93db90cab3c98b/astropy/utils/codegen.py#L30
-        data = kwargs.pop('data', None)
-
-        # Extract meta dict
-        meta = kwargs.pop('meta', None)
-        if meta is not None:
-            self.meta = Bunch(meta)
-
-        # Set axes
-        self._axes = list()
-        for axis_name in self.axis_names:
-            value = kwargs.pop(axis_name, None)
-            if value is None:
-                raise ValueError('No input for axis "{}"'.format(axis_name))
-            elif isinstance(value, DataAxis):
-                value = value.data
-            elif not isinstance(value, Quantity):
-                raise ValueError('No unit for axis "{}"'.format(axis_name))
-            # This is needed to transform the class level axis attribute to an
-            # instance level attribute
-            template_axis = getattr(self, axis_name)
-            axis = copy.deepcopy(template_axis)
-            axis.data = value
-            setattr(self, axis_name, axis)
-            self._axes.append(axis)
-
-        # Set remaining kwargs as attributes
-        for key, value in kwargs.items():
-            setattr(self, key, value)
-
+        self._axes = axes
         if data is not None:
             self.data = data
+        if meta is not None:
+            self.meta = Bunch(meta)
+        self.interp_kwargs = interp_kwargs or self.default_interp_kwargs
+
         self._regular_grid_interp = None
 
     @property
@@ -81,17 +55,25 @@ class NDDataArray(object):
         """Array holding the axes in correct order"""
         return self._axes
 
+    def axis(self, name):
+        """Return axis by name"""
+        try:
+            idx = [_.name for _ in self.axes].index(name)
+        except ValueError:
+            raise ValueError('Axis {} not found'.format(name))
+        return self.axes[idx]
+
     @property
     def data(self):
-        """Array holding the n-dimensional data"""
+        """Array holding the n-dimensional data."""
         return self._data
 
     @data.setter
     def data(self, data):
-        """Set data
+        """Set data.
 
-        Some sanitiy checks are performed to avoid an invalid array. Also, the
-        interpolator is set to None to avoid unwanted behaviour.
+        Some sanity checks are performed to avoid an invalid array.
+        Also, the interpolator is set to None to avoid unwanted behaviour.
 
         Parameters
         ----------
@@ -109,8 +91,9 @@ class NDDataArray(object):
             if axis.nbins != data.shape[dim]:
                 msg = 'Data shape does not match in dimension {d}\n'
                 msg += 'Axis {n} : {sa}, Data {sd}'
-                raise ValueError(msg.format(d=dim, n=self.axis_names[dim],
-                                            sa=axis.nbins, sd=data.shape[dim]))
+                raise ValueError(msg.format(d=dim, n=axis.name,
+                                            sa=axis.nbins,
+                                            sd=data.shape[dim]))
         self._regular_grid_interp = None
         self._data = data
 
@@ -119,68 +102,30 @@ class NDDataArray(object):
         """Dimension (number of axes)"""
         return len(self.axes)
 
-    def to_table(self):
-        raise NotImplementedError('This must be implemented by subclasses')
-   
-    def to_hdulist(self):
-        """Convert to HDUList
-
-        Default: One extension containing the output of ``to_table``
-        
-        Returns
-        -------
-        hdulist : `~astropy.io.fits.HDUList`
-            HDU list
-        """
-        hdu = table_to_fits_table(self.to_table()) 
-        prim_hdu = fits.PrimaryHDU()
-        return fits.HDUList([prim_hdu, hdu])
-
-    def write(self, *args, **kwargs):
-        """Write to disk
-
-        Calling astropy I/O interface
-        see http://docs.astropy.org/en/stable/io/unified.html
-        """
-        temp = list(args)
-        temp[0] = str(make_path(args[0]))
-        self.to_hdulist().writeto(*temp, **kwargs)
-
-    @classmethod
-    def from_table(cls, table):
-        raise NotImplementedError('This must be implemented by subclasses')
-    
-    @classmethod
-    def from_hdulist(cls, hdulist):
-        """Read from disk
-        
-        Default: Read first extension as BinTableHDU
-        """
-        table = fits_table_to_table(hdulist[1])
-        return cls.from_table(table)
-
-    @classmethod
-    def read(cls, *args, **kwargs):
-        """Read from disk
-
-        Calling astropy I/O interface
-        see http://docs.astropy.org/en/stable/io/unified.html
-        """
-        # Support Path input
-        temp = list(args)
-        temp[0] = str(make_path(args[0]))
-        hdulist  = fits.open(*temp, **kwargs)
-        return cls.from_hdulist(hdulist)
-
     def __str__(self):
         """String representation"""
-        ss = '{} summary info\n'.format(type(self).__name__)
-        for axis, axname in zip(self.axes, self.axis_names):
-            ss += array_stats_str(axis.data, axname)
+        ss = 'NDDataArray summary info\n'
+        for axis in self.axes:
+            ss += array_stats_str(axis.nodes, axis.name)
         ss += array_stats_str(self.data, 'Data')
         return ss
 
-    def evaluate(self, method='linear', **kwargs):
+    def find_node(self, **kwargs):
+        """Find next node
+
+        Parameters
+        ----------
+        kwargs : dict
+            Keys are the axis names, Values the evaluation points
+        """
+        node = []
+        for axis in self.axes:
+            lookup_val = Quantity(kwargs.pop(axis.name))
+            temp = axis.find_node(lookup_val)
+            node.append(temp)
+        return node
+
+    def evaluate(self, method=None, **kwargs):
         """Evaluate NDData Array
 
         This function provides a uniform interface to several interpolators.
@@ -191,7 +136,7 @@ class NDDataArray(object):
 
         Parameters
         ----------
-        method : str {'linear', 'nearest'}
+        method : str {'linear', 'nearest'}, optional
             Interpolation method
         kwargs : dict
             Keys are the axis names, Values the evaluation points
@@ -201,17 +146,23 @@ class NDDataArray(object):
         array : `~astropy.units.Quantity`
             Interpolated values, axis order is the same as for the NDData array
         """
-
-        values = list()
-        for axname, axis in zip(self.axis_names, self.axes):
+        values = []
+        for axis in self.axes:
             # Extract values for each axis, default: nodes
-            temp = kwargs.pop(axname, axis.nodes)
+            temp = Quantity(kwargs.pop(axis.name, axis.nodes))
             # Transform to correct unit
             temp = temp.to(axis.unit).value
             # Transform to match interpolation behaviour of axis
             values.append(np.atleast_1d(axis._interp_values(temp)))
 
-        if method == 'linear':
+        # This is to catch e.g. typos in axis names
+        if kwargs != {}:
+            raise ValueError("Input given for unknown axis: {}".format(kwargs))
+
+        if method is None:
+            return self._eval_regular_grid_interp(
+                values) * self.data.unit
+        elif method == 'linear':
             return self._eval_regular_grid_interp(
                 values, method='linear') * self.data.unit
         elif method == 'nearest':
@@ -220,7 +171,7 @@ class NDDataArray(object):
         else:
             raise ValueError('Interpolator {} not available'.format(method))
 
-    def _eval_regular_grid_interp(self, values, method='linear'):
+    def _eval_regular_grid_interp(self, values, **kwargs):
         """Evaluate linear interpolator
 
         Input: list of values to evaluate, in correct units and correct order.
@@ -230,13 +181,14 @@ class NDDataArray(object):
 
         # This is necessary since np.append does not support the 1D case
         if self.dim > 1:
-            shapes = np.append(*[np.shape(_) for _ in values])
+            shapes = np.concatenate([np.shape(_) for _ in values])
+
         else:
             shapes = values[0].shape
         # Flatten in order to support 2D array input
         values = [_.flatten() for _ in values]
         points = list(itertools.product(*values))
-        res = self._regular_grid_interp(points, method=method)
+        res = self._regular_grid_interp(points, **kwargs)
         res = np.reshape(res, shapes).squeeze()
 
         return res
@@ -252,7 +204,7 @@ class NDDataArray(object):
             Interpolation kwargs
         """
         from scipy.interpolate import RegularGridInterpolator
-        
+
         if interp_kwargs is None:
             interp_kwargs = self.interp_kwargs
         points = [a._interp_nodes() for a in self.axes]
@@ -276,21 +228,46 @@ class DataAxis(object):
     """Data axis to be used with NDDataArray
 
     Axis values are interpreted as nodes.
+
+    For binned data see `~gammapy.utils.nddata.BinnedDataAxis`.
+
+    Parameters
+    ----------
+    nodes : `~astropy.units.Quantity`
+        Interpolation nodes
+    name : str, optional
+        Axis name, default: 'Default'
+    interpolation_mode : str {'linear', 'log'}
+        Interpolation behaviour, default: 'linear'
     """
-    def __init__(self, data=None, interpolation_mode='linear'):
-        self.data = data
+
+    def __init__(self, nodes, name='Default', interpolation_mode='linear'):
+        # Need this for subclassing (see BinnedDataAxis)
+        if nodes is not None:
+            self._data = Quantity(nodes)
+        self.name = name
         self._interpolation_mode = interpolation_mode
+
+    def __str__(self):
+        ss = self.__class__.__name__
+        ss += '\nName: {}'.format(self.name)
+        ss += '\nUnit: {}'.format(self.unit)
+        ss += '\nNodes: {}'.format(self.nbins)
+        ss += '\nInterpolation mode: {}'.format(self.interpolation_mode)
+
+        return ss
 
     @property
     def unit(self):
         """Axis unit"""
-        return self.data.unit
+        return self.nodes.unit
 
     @classmethod
-    def logspace(cls, vmin, vmax, nbins, unit=None):
+    def logspace(cls, vmin, vmax, nbins, unit=None, **kwargs):
         """Create axis with equally log-spaced nodes
 
-        if no unit is given, it will be taken from vmax
+        if no unit is given, it will be taken from vmax,
+        log interpolation is enable by default.
 
         Parameters
         ----------
@@ -303,6 +280,7 @@ class DataAxis(object):
         unit : `~astropy.units.UnitBase`, str
             Unit
         """
+        kwargs.setdefault('interpolation_mode', 'log')
 
         if unit is not None:
             vmin = Quantity(vmin, unit)
@@ -316,7 +294,7 @@ class DataAxis(object):
         x_min, x_max = np.log10([vmin.value, vmax.value])
         vals = np.logspace(x_min, x_max, nbins)
 
-        return cls(vals * unit, interpolation_mode='log')
+        return cls(vals * unit, **kwargs)
 
     def find_node(self, val):
         """Find next node
@@ -332,7 +310,7 @@ class DataAxis(object):
             raise ValueError('Units {} and {} do not match'.format(
                 val.unit, self.unit))
 
-        val = val.to(self.data.unit)
+        val = val.to(self.nodes.unit)
         val = np.atleast_1d(val)
         x1 = np.array([val] * self.nbins).transpose()
         x2 = np.array([self.nodes] * len(val))
@@ -343,12 +321,12 @@ class DataAxis(object):
     @property
     def nbins(self):
         """Number of bins"""
-        return self.data.size
+        return len(self.nodes)
 
     @property
     def nodes(self):
         """Evaluation nodes"""
-        return self.data
+        return self._data
 
     @property
     def interpolation_mode(self):
@@ -372,23 +350,53 @@ class DataAxis(object):
 
 
 class BinnedDataAxis(DataAxis):
-    """Data axis for binned axis
+    """Data axis for binned data
 
-    Axis values are interpreted as bin edges
+    Parameters
+    ----------
+    lo : `~astropy.units.Quantity`
+        Lower bin edges
+    hi : `~astropy.units.Quantity`
+        Upper bin edges
+    name : str, optional
+        Axis name, default: 'Default'
+    interpolation_mode : str {'linear', 'log'}
+        Interpolation behaviour, default: 'linear'
     """
+
+    def __init__(self, lo, hi, **kwargs):
+        self.lo = Quantity(lo)
+        self.hi = Quantity(hi)
+        super(BinnedDataAxis, self).__init__(None, **kwargs)
+
     @classmethod
-    def logspace(cls, emin, emax, nbins, unit=None):
-        return super(BinnedDataAxis, cls).logspace(
-            emin, emax, nbins + 1, unit)
+    def logspace(cls, emin, emax, nbins, unit=None, **kwargs):
+        # TODO: splitout log space into a helper function
+        vals = DataAxis.logspace(emin, emax, nbins + 1, unit)._data
+        return cls(vals[:-1], vals[1:], **kwargs)
+
+    def __str__(self):
+        ss = super(BinnedDataAxis, self).__str__()
+        ss += '\nLower bounds {}'.format(self.lo)
+        ss += '\nUpper bounds {}'.format(self.hi)
+
+        return ss
 
     @property
-    def nbins(self):
-        """Number of bins"""
-        return self.data.size - 1
+    def bins(self):
+        """Bin edges"""
+        unit = self.lo.unit
+        val = np.append(self.lo.value, self.hi.to(unit).value[-1])
+        return val * unit
+
+    @property
+    def bin_width(self):
+        """Bin width"""
+        return self.hi - self.lo
 
     @property
     def nodes(self):
-        """Evaluation nodes
+        """Evaluation nodes.
 
         Depending on the interpolation mode, either log or lin center are
         returned
@@ -400,8 +408,39 @@ class BinnedDataAxis(DataAxis):
 
     def lin_center(self):
         """Linear bin centers"""
-        return (self.data[:-1] + self.data[1:]) / 2
+        return (self.lo + self.hi) / 2
 
     def log_center(self):
         """Logarithmic bin centers"""
-        return np.sqrt(self.data[:-1] * self.data[1:])
+        return np.sqrt(self.lo * self.hi)
+
+
+def sqrt_space(start, stop, num):
+    """Return numbers spaced evenly on a square root scale.
+
+    This function is similar to `numpy.linspace` and `numpy.logspace`.
+
+    Parameters
+    ----------
+    start : float
+        start is the starting value of the sequence
+    stop : float
+        stop is the final value of the sequence
+    num : int
+        Number of samples to generate.
+
+    Returns
+    -------
+    samples : `~numpy.ndarray`
+        1D array with a square root scale
+
+    Examples
+    --------
+    >>> from gammapy.utils.nddata import sqrt_space
+    >>> samples = sqrt_space(0, 2, 5)
+    array([ 0.        ,  1.        ,  1.41421356,  1.73205081,  2.        ])
+
+    """
+    samples2 = np.linspace(start ** 2, stop ** 2, num)
+    samples = np.sqrt(samples2)
+    return samples

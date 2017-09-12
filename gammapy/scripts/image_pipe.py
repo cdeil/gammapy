@@ -1,65 +1,64 @@
 # Licensed under a 3-clause BSD style license - see LICENSE.rst
-from __future__ import (absolute_import, division, print_function,
-                        unicode_literals)
-import logging
+from __future__ import absolute_import, division, print_function, unicode_literals
 import numpy as np
 from astropy.units import Quantity
-from astropy.table import QTable
+from astropy.table import Table
 from astropy.coordinates import Angle
+from astropy.convolution import Tophat2DKernel
 from ..utils.energy import EnergyBounds
-from ..background import fill_acceptance_image
-from ..image import SkyImage, SkyImageCollection, disk_correlate
 from ..stats import significance
+from ..background import fill_acceptance_image
+from ..image import SkyImage, SkyImageList
 
-__all__ = ['ObsImage',
-           'MosaicImage']
-
-log = logging.getLogger(__name__)
+__all__ = ['SingleObsImageMaker', 'StackedObsImageMaker']
 
 
-class ObsImage(object):
-    """Gammapy 2D image based analysis for one observation.
+class SingleObsImageMaker(object):
+    """Compute images for one observation.
 
-    The computed images are stored in a ``maps`` attribute of type `~gammapy.image.SkyImageCollection`
-    with the following keys:
+    The computed images are stored in a ``images`` attribute of
+    type `~gammapy.image.SkyImageList` with the following keys:
 
-    * counts : counts for one obs
-    * bkg : bkg model for one obs
-    * exposure : exposure for one obs
-    * excess : excess for one obs
-    * significance : significance for one obs
+    * ``counts`` : Counts
+    * ``bkg`` : Background model
+    * ``exposure`` : Exposure
+    * ``excess`` : Excess
+    * ``significance`` : Significance
 
     Parameters
     ----------
     obs : `~gammapy.data.DataStoreObservation`
-        `DataStoreObservation` for the observation
+        Observation data
     empty_image : `~gammapy.image.SkyImage`
-            ref to an empty image
+        Reference image
     energy_band : `~gammapy.utils.energy.Energy`
-        Energy band for which we want to compute the image
+        Energy band selection
     offset_band : `astropy.coordinates.Angle`
-        Offset Band where you compute the image
-    exclusion_mask : `~gammapy.image.SkyMask`
-            Exclusion regions
+        Offset band selection
+    exclusion_mask : `~gammapy.image.SkyImage`
+        Exclusion mask
     ncounts_min : int
-            Minimum counts required for the observation
+        Minimum counts required for the observation (TODO: used how?)
+    save_bkg_scale: bool
+        True if you want to save the normalisation of the bkg computed outside the exlusion region in a Table
     """
 
     def __init__(self, obs, empty_image,
-                 energy_band, offset_band, exclusion_mask=None, ncounts_min=0):
+                 energy_band, offset_band, exclusion_mask=None, ncounts_min=0, save_bkg_scale=True):
         # Select the events in the given energy and offset range
         self.energy_band = energy_band
         self.offset_band = offset_band
         events = obs.events
-        self.obs_id = events.meta["OBS_ID"]
+        self.obs_id = events.table.meta["OBS_ID"]
         events = events.select_energy(self.energy_band)
         self.events = events.select_offset(self.offset_band)
 
-        self.maps = SkyImageCollection()
+        self.images = SkyImageList()
         self.empty_image = empty_image
         self.header = self.empty_image.to_image_hdu().header
         if exclusion_mask:
-            self.maps['exclusion'] = exclusion_mask
+            exclusion_mask.name = 'exclusion'
+            self.images['exclusion'] = exclusion_mask
 
         self.ncounts_min = ncounts_min
         self.aeff = obs.aeff
@@ -68,42 +67,44 @@ class ObsImage(object):
         self.bkg = obs.bkg
         self.obs_center = obs.pointing_radec
         self.livetime = obs.observation_live_time_duration
+        self.save_bkg_scale = save_bkg_scale
+        if self.save_bkg_scale:
+            self.table_bkg_scale = Table(names=["OBS_ID", "bkg_scale", "N_counts"])
 
-    def counts_map(self):
+    def counts_image(self):
         """Fill the counts image for the events of one observation."""
-        counts_map = SkyImage.empty_like(self.empty_image)
-        if len(self.events) > self.ncounts_min:
-            counts_map.fill(value=self.events)
-        else:
-            log.warn('Too few counts, there is only {} events and you requested a minimal counts number of {}'.
-                     format(len(self.events), self.ncounts_min))
-        self.maps["counts"] = counts_map
+        self.images['counts'] = SkyImage.empty_like(self.empty_image, name='counts')
 
-    def bkg_map(self, bkg_norm=True):
+        if len(self.events.table) > self.ncounts_min:
+            self.images['counts'].fill_events(self.events)
+
+    def bkg_image(self, bkg_norm=True):
         """
-        Make the background map for one observation from a bkg model.
+        Make the background image for one observation from a bkg model.
 
         Parameters
         ----------
         bkg_norm : bool
             If true, apply the scaling factor from the number of counts
-            outside the exclusion region to the bkg map
+            outside the exclusion region to the bkg image
         """
-        bkg_map = SkyImage.empty_like(self.empty_image)
+        bkg_image = SkyImage.empty_like(self.empty_image)
         table = self.bkg.acceptance_curve_in_energy_band(energy_band=self.energy_band)
         center = self.obs_center.galactic
         bkg_hdu = fill_acceptance_image(self.header, center, table["offset"], table["Acceptance"], self.offset_band[1])
-        bkg_map.data = Quantity(bkg_hdu.data, table["Acceptance"].unit) * bkg_map.solid_angle() * self.livetime
-        bkg_map.data = bkg_map.data.decompose()
-        bkg_map.data = bkg_map.data.value
+        bkg_image.data = Quantity(bkg_hdu.data, table["Acceptance"].unit) * bkg_image.solid_angle() * self.livetime
+        bkg_image.data = bkg_image.data.decompose()
+        bkg_image.data = bkg_image.data.value
         if bkg_norm:
-            scale = self.background_norm_factor(self.maps["counts"], bkg_map)
-            bkg_map.data = scale * bkg_map.data
+            scale, counts = self.background_norm_factor(self.images["counts"], bkg_image)
+            bkg_image.data = scale * bkg_image.data
+            if self.save_bkg_scale:
+                self.table_bkg_scale.add_row([self.obs_id, scale, counts])
 
-        self.maps["bkg"] = bkg_map
+        self.images["bkg"] = bkg_image
 
-    def make_1d_expected_counts(self, spectral_index=2.3, for_integral_flux=False):
-        """Compute the 1D exposure table for one observation for an offset table
+    def make_1d_expected_counts(self, spectral_index=2.3, for_integral_flux=False, eref=None):
+        """Compute the 1D exposure table for one observation for an offset table.
 
         Parameters
         ----------
@@ -111,20 +112,23 @@ class ObsImage(object):
             Assumed power-law spectral index
         for_integral_flux : bool
             True if you want that the total excess / exposure gives the integrated flux
-
+        eref: `~gammapy.utils.energy.Energy`
+            Reference energy at which you want to compute the exposure. Default is the log center of the energy band of
+             the image.
         Returns
         -------
-        table : `astropy.table.QTable`
+        table : `astropy.table.Table`
             Two columns: offset in the FOV "theta" and expected counts "npred"
         """
         energy = EnergyBounds.equal_log_spacing(self.energy_band[0].value, self.energy_band[1].value, 100,
                                                 self.energy_band.unit)
         energy_band = energy.bands
         energy_bin = energy.log_centers
-        eref = EnergyBounds(self.energy_band).log_centers
+        if not eref:
+            eref = EnergyBounds(self.energy_band).log_centers
         spectrum = (energy_bin / eref) ** (-spectral_index)
         offset = Angle(np.linspace(self.offset_band[0].value, self.offset_band[1].value, 10), self.offset_band.unit)
-        arf = self.aeff.evaluate(offset=offset, energy=energy_bin).T
+        arf = self.aeff.data.evaluate(offset=offset, energy=energy_bin).T
         npred = np.sum(arf * spectrum * energy_band, axis=1)
         npred *= self.livetime
 
@@ -132,14 +136,14 @@ class ObsImage(object):
             norm = np.sum(spectrum * energy_band)
             npred /= norm
 
-        table = QTable()
+        table = Table()
         table['theta'] = offset
         table['npred'] = npred
 
         return table
 
-    def exposure_map(self, spectral_index=2.3, for_integral_flux=False):
-        r"""Compute the exposure map for one observation.
+    def exposure_image(self, spectral_index=2.3, for_integral_flux=False):
+        r"""Compute the exposure image for one observation.
 
         Excess/exposure will give the differential flux at the energy Eref at the middle of the ``self.energy_band``
 
@@ -167,7 +171,7 @@ class ObsImage(object):
             True if you want that the total excess / exposure gives the integrated flux
         """
         from scipy.interpolate import interp1d
-        # TODO: should be re-implemented using the exposure_cube function
+        # TODO: should be re-implemented using the make_exposure_cube function
         table = self.make_1d_expected_counts(spectral_index, for_integral_flux)
         exposure = SkyImage.empty_like(self.empty_image, unit=table["npred"].unit)
 
@@ -179,12 +183,12 @@ class ObsImage(object):
         f = interp1d(table["theta"], table["npred"], bounds_error=False, fill_value=0)
         exposure.data = f(offset)
         exposure.data[offset >= self.offset_band[1]] = 0
-        self.maps["exposure"] = exposure
+        self.images["exposure"] = exposure
 
     def background_norm_factor(self, counts, bkg):
-        """Determine the scaling factor to apply to the background map.
+        """Determine the scaling factor to apply to the background image.
 
-        Compares the events in the counts maps and the bkg map outside the exclusion maps.
+        Compares the events in the counts images and the bkg image outside the exclusion images.
 
         Parameters
         ----------
@@ -196,13 +200,13 @@ class ObsImage(object):
         Returns
         -------
         scale : float
-            scaling factor between the counts and the bkg maps outside the exclusion region.
+            scaling factor between the counts and the bkg images outside the exclusion region.
         """
-        counts_sum = np.sum(counts.data * self.maps['exclusion'].data)
-        bkg_sum = np.sum(bkg.data * self.maps['exclusion'].data)
+        counts_sum = np.sum(counts.data * self.images['exclusion'].data)
+        bkg_sum = np.sum(bkg.data * self.images['exclusion'].data)
         scale = counts_sum / bkg_sum
 
-        return scale
+        return scale, counts_sum
 
     def significance_image(self, radius):
         """Make the significance image from the counts and bkg images.
@@ -212,56 +216,58 @@ class ObsImage(object):
         radius : float
             Disk radius in pixels.
         """
-        s_map = SkyImage.empty_like(self.empty_image)
-        counts = disk_correlate(self.maps["counts"].data, radius)
-        bkg = disk_correlate(self.maps["bkg"].data, radius)
-        s = significance(counts, bkg)
-        s_map.data = s
-
-        self.maps["significance"] = s_map
+        image = SkyImage.empty_like(self.empty_image)
+        disk = Tophat2DKernel(radius)
+        disk.normalize('peak')
+        counts = self.images["counts"].convolve(disk.array)
+        bkg = self.images["bkg"].convolve(disk.array)
+        image.data = significance(counts.data, bkg.data)
+        self.images["significance"] = image
 
     def excess_image(self):
-        """Compute excess between counts and bkg map."""
+        """Compute excess between counts and bkg image."""
         total_excess = SkyImage.empty_like(self.empty_image)
-        total_excess.data = self.maps["counts"].data - self.maps["bkg"].data
-        self.maps["excess"] = total_excess
+        total_excess.data = self.images["counts"].data - self.images["bkg"].data
+        self.images["excess"] = total_excess
 
 
-class MosaicImage(object):
-    """Gammapy 2D image based analysis for a set of observations.
+class StackedObsImageMaker(object):
+    """Compute stacked images for many observations.
 
-    The computed images are stored in a ``maps`` attribute of type `~gammapy.image.SkyImageCollection`
-    with the following keys:
+    The computed images are stored in a ``images`` attribute of
+    type `~gammapy.image.SkyImageList` with the following keys:
 
-    * counts : counts for the set of obs
-    * bkg : bkg model for the set of obs
-    * exposure : exposure for the set of obs
-    * excess : excess for the set of obs
-    * significance : significance for the set of obs
+    * ``counts`` : Counts
+    * ``bkg`` : Background model
+    * ``exposure`` : Exposure
+    * ``excess`` : Excess
+    * ``significance`` : Significance
 
     Parameters
     ----------
     empty_image : `~gammapy.image.SkyImage`
-            ref to an empty image
+        Reference image
     energy_band : `~gammapy.utils.energy.Energy`
-        Energy band for which we want to compute the image
+        Energy band selection
     offset_band : `astropy.coordinates.Angle`
-        Offset Band where you compute the image
+        Offset band selection
     data_store : `~gammapy.data.DataStore`
-        `DataStore` where are situated the events
+        Data store
     obs_table : `~astropy.table.Table`
-            Required columns: OBS_ID
-    exclusion_mask : `~gammapy.image.SkyMask`
-            Exclusion regions
+        Required columns: OBS_ID
+    exclusion_mask : `~gammapy.image.SkyImage`
+        Exclusion mask
     ncounts_min : int
-            Minimum counts required for the observation
+        Minimum counts required for the observation
+    save_bkg_scale: bool
+        True if you want to save the normalisation of the bkg for each run in a `Table` table_bkg_norm with two columns:
+         "OBS_ID" and "bkg_scale"
     """
 
-    def __init__(self, empty_image=None,
-                 energy_band=None, offset_band=None,
-                 data_store=None, obs_table=None, exclusion_mask=None, ncounts_min=0):
+    def __init__(self, empty_image=None, energy_band=None, offset_band=None,
+                 data_store=None, obs_table=None, exclusion_mask=None, ncounts_min=0, save_bkg_scale=True):
 
-        self.maps = SkyImageCollection()
+        self.images = SkyImageList()
 
         self.data_store = data_store
         self.obs_table = obs_table
@@ -272,51 +278,60 @@ class MosaicImage(object):
         self.header = self.empty_image.to_image_hdu().header
         self.exclusion_mask = exclusion_mask
         if exclusion_mask:
-            self.maps['exclusion'] = exclusion_mask
+            exclusion_mask.name = 'exclusion'
+            self.images['exclusion'] = exclusion_mask
         self.ncounts_min = ncounts_min
         self.psfmeantab = None
         self.thetapsf = None
+        self.save_bkg_scale = save_bkg_scale
+        if self.save_bkg_scale:
+            self.table_bkg_scale = Table(names=["OBS_ID", "bkg_scale", "N_counts"])
 
-    def make_images(self, make_background_image=False, bkg_norm=True, spectral_index=2.3, for_integral_flux=False,
-                    radius=10):
+    def make_images(self, make_background_image=False, bkg_norm=True,
+                    spectral_index=2.3, for_integral_flux=False, radius=10):
         """Compute the counts, bkg, exposure, excess and significance images for a set of observation.
 
         Parameters
         ----------
         make_background_image : bool
-            True if you want to compute the background and exposure maps
+            True if you want to compute the background and exposure images
         bkg_norm : bool
-            If true, apply the scaling factor to the bkg map
+            If true, apply the scaling factor to the bkg image
         spectral_index : float
             Assumed power-law spectral index
         for_integral_flux : bool
             True if you want that the total excess / exposure gives the integrated flux
         radius : float
-            Disk radius in pixels for the significance map.
+            Disk radius in pixels for the significance image
         """
+        total_counts = SkyImage.empty_like(self.empty_image, name='counts')
 
-        total_counts = SkyImage.empty_like(self.empty_image)
         if make_background_image:
-            total_bkg = SkyImage.empty_like(self.empty_image)
-            total_exposure = SkyImage.empty_like(self.empty_image)
+            total_bkg = SkyImage.empty_like(self.empty_image, name='bkg')
+            total_exposure = SkyImage.empty_like(self.empty_image, name='exposure')
+
         for obs_id in self.obs_table['OBS_ID']:
             obs = self.data_store.obs(obs_id)
-            obs_image = ObsImage(obs, self.empty_image, self.energy_band, self.offset_band,
-                                 self.exclusion_mask, self.ncounts_min)
-            if len(obs_image.events) <= self.ncounts_min:
+            obs_image = SingleObsImageMaker(obs, self.empty_image, self.energy_band, self.offset_band,
+                                            self.exclusion_mask, self.ncounts_min)
+            if len(obs_image.events.table) <= self.ncounts_min:
                 continue
             else:
-                obs_image.counts_map()
-                total_counts.data += obs_image.maps["counts"].data
+                obs_image.counts_image()
+                total_counts.data += obs_image.images['counts'].data
                 if make_background_image:
-                    obs_image.bkg_map(bkg_norm)
-                    obs_image.exposure_map(spectral_index, for_integral_flux)
-                    total_bkg.data += obs_image.maps["bkg"].data
-                    total_exposure.data += obs_image.maps["exposure"].data
-        self.maps["counts"] = total_counts
+                    obs_image.bkg_image(bkg_norm)
+                    if self.save_bkg_scale:
+                        self.table_bkg_scale.add_row(obs_image.table_bkg_scale[0])
+                    obs_image.exposure_image(spectral_index, for_integral_flux)
+                    total_bkg.data += obs_image.images['bkg'].data
+                    total_exposure.data += obs_image.images['exposure'].data
+
+        self.images['counts'] = total_counts
+
         if make_background_image:
-            self.maps["bkg"] = total_bkg
-            self.maps["exposure"] = total_exposure
+            self.images['bkg'] = total_bkg
+            self.images['exposure'] = total_exposure
             self.significance_image(radius)
             self.excess_image()
 
@@ -328,16 +343,18 @@ class MosaicImage(object):
         radius : float
             Disk radius in pixels.
         """
-        s_map = SkyImage.empty_like(self.empty_image)
-        counts = disk_correlate(self.maps["counts"].data, radius)
-        bkg = disk_correlate(self.maps["bkg"].data, radius)
-        s = significance(counts, bkg)
-        s_map.data = s
+        image = SkyImage.empty_like(self.empty_image, name='significance')
 
-        self.maps["significance"] = s_map
+        disk = Tophat2DKernel(radius)
+        disk.normalize('peak')
+        counts = self.images["counts"].convolve(disk.array)
+        bkg = self.images["bkg"].convolve(disk.array)
+        image.data = significance(counts.data, bkg.data)
+
+        self.images['significance'] = image
 
     def excess_image(self):
-        """Compute excess between counts and bkg map."""
-        total_excess = SkyImage.empty_like(self.empty_image)
-        total_excess.data = self.maps["counts"].data - self.maps["bkg"].data
-        self.maps["excess"] = total_excess
+        """Compute excess between counts and bkg image."""
+        total_excess = SkyImage.empty_like(self.empty_image, name='excess')
+        total_excess.data = self.images['counts'].data - self.images['bkg'].data
+        self.images['excess'] = total_excess

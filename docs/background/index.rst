@@ -9,10 +9,8 @@ Background estimation and modeling  (`gammapy.background`)
 Introduction
 ============
 
-`gammapy.background` contains methods to estimate and model background.
-
-The central data structure is the `~gammapy.background.Maps` container.
-TODO: describe
+`gammapy.background` contains methods to estimate and model background for specral,
+image based and cube analyses.
 
 Most of the methods implemented are described in [Berge2007]_.
 Section 7.3 "Background subtraction"
@@ -25,9 +23,8 @@ The background models implemented in Gammapy are documented in :ref:`bg_models`.
 Getting Started
 ===============
 
-TODO
 
-Hello World.
+* TODO: example how to read and use a 2D and A 3D background model
 
 Using `gammapy.background`
 --------------------------
@@ -41,9 +38,10 @@ If you'd like to learn more about using `gammapy.background`, read the following
    make_models
    energy_offset_array
    reflected
-   
+
 Reference/API
 =============
 
 .. automodapi:: gammapy.background
     :no-inheritance-diagram:
+    :include-all-objects:

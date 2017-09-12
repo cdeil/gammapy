@@ -41,12 +41,6 @@ except ImportError:
 # Load all of the global Astropy configuration
 from astropy_helpers.sphinx.conf import *
 
-# Use the Gammapy style when building docs
-from gammapy.utils.mpl_style import gammapy_mpl_style
-
-plot_rcparams = gammapy_mpl_style
-plot_apply_rcparams = True
-
 # Get configuration information from setup.cfg
 try:
     from ConfigParser import ConfigParser
@@ -56,10 +50,12 @@ conf = ConfigParser()
 conf.read([os.path.join(os.path.dirname(__file__), '..', 'setup.cfg')])
 setup_cfg = dict(conf.items('metadata'))
 
+plot_html_show_source_link = False
+
 # -- General configuration ----------------------------------------------------
 
 # If your documentation needs a minimal Sphinx version, state it here.
-#needs_sphinx = '1.1'
+# needs_sphinx = '1.1'
 
 # We currently want to link to the latest development version of the astropy docs,
 # so we override the `intersphinx_mapping` entry pointing to the stable docs version
@@ -75,14 +71,9 @@ intersphinx_mapping['pandas'] = ('http://pandas.pydata.org/pandas-docs/stable/',
 intersphinx_mapping['skimage'] = ('http://scikit-image.org/docs/stable/', None)
 intersphinx_mapping['sklearn'] = ('http://scikit-learn.org/stable/', None)
 intersphinx_mapping['photutils'] = ('http://photutils.readthedocs.io/en/latest/', None)
-intersphinx_mapping['wcsaxes'] = ('http://wcsaxes.readthedocs.io/en/latest/', None)
 intersphinx_mapping['aplpy'] = ('http://aplpy.readthedocs.io/en/latest/', None)
 intersphinx_mapping['naima'] = ('http://naima.readthedocs.io/en/latest/', None)
 intersphinx_mapping['reproject'] = ('http://reproject.readthedocs.io/en/latest/', None)
-intersphinx_mapping['gwcs'] = ('http://gwcs.readthedocs.io/en/latest/', None)
-intersphinx_mapping['astroplan'] = ('http://astroplan.readthedocs.io/en/latest/', None)
-# intersphinx_mapping['astroquery'] = ('http://astroquery.readthedocs.io/en/latest/', None)
-# intersphinx_mapping['astroml'] = ('http://www.astroml.org/', None)
 
 
 # List of patterns, relative to source directory, that match files and
@@ -114,7 +105,6 @@ version = package.__version__.split('-', 1)[0]
 # The full version, including alpha/beta/rc tags.
 release = package.__version__
 
-
 # -- Options for HTML output ---------------------------------------------------
 
 # A NOTE ON HTML THEMES
@@ -127,37 +117,37 @@ release = package.__version__
 html_theme_options = {
     'logotext1': 'gamma',  # white,  semi-bold
     'logotext2': 'py',  # orange, light
-    'logotext3': ':docs'   # white,  light
-    }
+    'logotext3': ':docs'  # white,  light
+}
 
 # Add any paths that contain custom themes here, relative to this directory.
 # To use a different custom theme, add the directory containing the theme.
-#html_theme_path = []
+# html_theme_path = []
 
 # The theme to use for HTML and HTML Help pages.  See the documentation for
 # a list of builtin themes. To override the custom theme, set this to the
 # name of a builtin theme or the name of a custom theme in html_theme_path.
-#html_theme = None
+# html_theme = None
 
 # Custom sidebar templates, maps document names to template names.
-#html_sidebars = {}
+# html_sidebars = {}
 
 # The name of an image file (within the static path) to use as favicon of the
 # docs.  This file should be a Windows icon file (.ico) being 16x16 or 32x32
 # pixels large.
-#html_favicon = ''
+# html_favicon = ''
 
 # The Gammapy logo doesn't look good so small (would need to make it thicker)
 # So let's use the Astropy icon for now, i.e. not set `html_favicon` here.
 # https://github.com/gammapy/gammapy-website/tree/master/logos
-#html_favicon = '_static/gammapy_logo.ico'
+# html_favicon = '_static/gammapy_logo.ico'
 
 # TODO: set this image also in the title bar
 # (html_logo is not the right option)
 
 # If not '', a 'Last updated on:' timestamp is inserted at every page bottom,
 # using the given strftime format.
-#html_last_updated_fmt = ''
+# html_last_updated_fmt = ''
 
 # The name for this set of Sphinx documents.  If None, it defaults to
 # "<project> v<release> documentation".
@@ -168,6 +158,26 @@ htmlhelp_basename = project + 'doc'
 
 # Static files to copy after template files
 html_static_path = ['_static']
+
+# download gammapy-extra for read the docs build
+on_rtd = os.environ.get('READTHEDOCS') == 'True'
+if on_rtd:
+    from zipfile import ZipFile
+    from astropy.extern.six.moves import urllib
+    from tempfile import mktemp
+
+    filename = mktemp('gammapy-extra-master.zip')
+    url = 'https://github.com/gammapy/gammapy-extra/archive/master.zip'
+    name, hdrs = urllib.request.urlretrieve(url, filename)
+    gp_extra_zip = ZipFile(filename)
+    path = os.path.dirname(filename)
+    gp_extra_zip.extractall(path)
+    gp_extra_zip.close()
+    os.environ['GAMMAPY_EXTRA'] = os.path.join(path, 'gammapy-extra-master')
+
+from gammapy.utils.docs import gammapy_sphinx_ext_activate
+gammapy_sphinx_ext_activate()
+
 html_style = 'gammapy.css'
 
 # -- Options for LaTeX output --------------------------------------------------
@@ -177,7 +187,6 @@ html_style = 'gammapy.css'
 latex_documents = [('index', project + '.tex', project + u' Documentation',
                     author, 'manual')]
 
-
 # -- Options for manual page output --------------------------------------------
 
 # One entry per manual page. List of tuples
@@ -185,8 +194,7 @@ latex_documents = [('index', project + '.tex', project + u' Documentation',
 man_pages = [('index', project.lower(), project + u' Documentation',
               [author], 1)]
 
-
-## -- Options for the edit_on_github extension ----------------------------------------
+# -- Options for the edit_on_github extension ----------------------------------------
 
 if eval(setup_cfg.get('edit_on_github')):
     extensions += ['astropy.sphinx.ext.edit_on_github']
@@ -202,5 +210,22 @@ if eval(setup_cfg.get('edit_on_github')):
     edit_on_github_doc_root = "docs"
 
 github_issues_url = 'https://github.com/gammapy/gammapy/issues/'
+
+# -- Other options --
+
+# http://sphinx-automodapi.readthedocs.io/en/latest/automodapi.html
+# show inherited members for classes
+automodsumm_inherited_members = True
+
+# In `about.rst` and `references.rst` we are giving lists of citations
+# (e.g. papers using Gammapy) that partly aren't referenced from anywhere
+# in the Gammapy docs. This is normal, but Sphinx emits a warning.
+# The following config option suppresses the warning.
+# http://www.sphinx-doc.org/en/stable/rest.html#citations
+# http://www.sphinx-doc.org/en/stable/config.html#confval-suppress_warnings
+suppress_warnings = [
+    'ref.citation'
+]
+
 
 # nitpicky = True

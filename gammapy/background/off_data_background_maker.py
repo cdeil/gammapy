@@ -6,10 +6,10 @@ from astropy.table import Table, vstack
 import astropy.units as u
 from astropy.table import join as table_join
 from ..data import ObservationTable, ObservationGroupAxis, ObservationGroups
-from .models import CubeBackgroundModel
+from .models import FOVCubeBackgroundModel
 from .models import EnergyOffsetBackgroundModel
 from ..utils.energy import EnergyBounds
-from ..utils.axis import sqrt_space
+from ..utils.nddata import sqrt_space
 
 __all__ = [
     'OffDataBackgroundMaker',
@@ -21,27 +21,27 @@ log = logging.getLogger(__name__)
 class OffDataBackgroundMaker(object):
     """OffDataBackgroundMaker class.
 
-        Class that will select an OFF list run from a Data list and then group this runlist in group. Then for each
-        group, it will compute the background rate model in 3D *(X, Y, energy)* or 2D *(energy, offset)* via the class
-        `~gammapy.background.CubeBackgroundModel` (3D) or `~gammapy.background.EnergyOffsetBackgroundModel` (2D).
+    Class that will select an OFF list run from a Data list and then group this runlist in group. Then for each
+    group, it will compute the background rate model in 3D *(X, Y, energy)* or 2D *(energy, offset)* via the class
+    `~gammapy.background.FOVCubeBackgroundModel` (3D) or `~gammapy.background.EnergyOffsetBackgroundModel` (2D).
 
-        Parameters
-        ----------
-        data_store : `~gammapy.data.DataStore`
-            Data for the background model
-        outdir : str
-            directory where will go the output
-        run_list : str
-            filename where is store the OFF run list
-        obs_table : `~gammapy.data.ObservationTable`
-            observation table of the OFF run List used for the background modelling
-            require GROUP_ID column
-        ntot_group : int
-            Number of group
-        excluded_sources : `~astropy.table.Table`
-            Table of excluded sources.
-            Required columns: RA, DEC, Radius
-        """
+    Parameters
+    ----------
+    data_store : `~gammapy.data.DataStore`
+        Data for the background model
+    outdir : str
+        directory where will go the output
+    run_list : str
+        filename where is store the OFF run list
+    obs_table : `~gammapy.data.ObservationTable`
+        observation table of the OFF run List used for the background modelling
+        require GROUP_ID column
+    ntot_group : int
+        Number of group
+    excluded_sources : `~astropy.table.Table`
+        Table of excluded sources.
+        Required columns: RA, DEC, Radius
+    """
 
     def __init__(self, data_store, outdir=None, run_list=None, obs_table=None, ntot_group=None, excluded_sources=None):
         self.data_store = data_store
@@ -114,7 +114,6 @@ class OffDataBackgroundMaker(object):
 
         For now we'll just use the zenith binning from HAP.
         """
-
         obs_table = self.define_obs_table()
 
         # Define observation groups
@@ -139,7 +138,7 @@ class OffDataBackgroundMaker(object):
     def make_model(self, modeltype, ebounds=None, offset=None):
         """Make background models.
 
-        Create the list of background model (`~gammapy.background.CubeBackgroundModel` (3D) or
+        Create the list of background model (`~gammapy.background.FOVCubeBackgroundModel` (3D) or
         `~gammapy.background.EnergyOffsetBackgroundModel` (2D)) for each group
 
         Parameters
@@ -151,7 +150,6 @@ class OffDataBackgroundMaker(object):
         offset : `~astropy.coordinates.Angle`
             Offset vector (1D)
         """
-
         groups = sorted(np.unique(self.obs_table['GROUP_ID']))
         log.info('Groups: {}'.format(groups))
         for group in groups:
@@ -163,7 +161,7 @@ class OffDataBackgroundMaker(object):
 
             # Build the model
             if modeltype == "3D":
-                model = CubeBackgroundModel.define_cube_binning(obs_table_group, method='default')
+                model = FOVCubeBackgroundModel.define_cube_binning(obs_table_group, method='default')
                 model.fill_obs(obs_table_group, self.data_store)
                 model.smooth()
                 model.compute_rate()
@@ -180,7 +178,8 @@ class OffDataBackgroundMaker(object):
             else:
                 raise ValueError("Invalid model type: {}".format(modeltype))
 
-    def filename(self, modeltype, group_id, smooth=False):
+    @staticmethod
+    def filename(modeltype, group_id, smooth=False):
         """Filename for a given ``modeltype`` and ``group_id``.
 
         Parameters
@@ -191,7 +190,6 @@ class OffDataBackgroundMaker(object):
             number of the background model group
         smooth : bool
             True if you want to use the smooth bkg model
-
         """
         if smooth:
             return 'smooth_background_{}_group_{:03d}_table.fits.gz'.format(modeltype, group_id)
@@ -233,7 +231,7 @@ class OffDataBackgroundMaker(object):
             self.save_model(modeltype, ngroup, smooth)
 
     def smooth_models(self, modeltype):
-        """Smooth the bkg model for each group
+        """Smooth the bkg model for each group.
 
         Parameters
         ----------
@@ -244,7 +242,7 @@ class OffDataBackgroundMaker(object):
             self.smooth_model(modeltype, ngroup)
 
     def smooth_model(self, modeltype, ngroup):
-        """Smooth the bkg model for one group
+        """Smooth the bkg model for one group.
 
         Parameters
         ----------
@@ -344,7 +342,6 @@ class OffDataBackgroundMaker(object):
         index_table_new : `~astropy.table.Table`
             Index hdu table with a background row
         """
-
         index_table_bkg = self.make_bkg_index_table(data_store, modeltype, out_dir_background_model,
                                                     filename_obs_group_table, smooth)
         index_bkg = np.where(data_store.hdu_table["HDU_CLASS"] == "bkg_3d")[0].tolist()
