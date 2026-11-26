@@ -410,7 +410,24 @@ def test_sine_temporal_model_integral():
     time_stop = t_ref + [2, 3.5, 6] * u.day
     val = temporal_model.integral(time_start, time_stop)
     assert len(val) == 3
-    assert_allclose(np.sum(val), 1.08261, rtol=1e-5)
+    assert_allclose(np.sum(val), 1.055201, rtol=1e-5)
+
+
+def test_sine_temporal_model_integral_numerical():
+    t_ref = Time(51544, format="mjd")
+    omega = 2 * np.pi / 3 * u.rad / u.day
+    temporal_model = SineTemporalModel(amp=0.5, omega=omega, t_ref=t_ref.mjd * u.d)
+    t_min, t_max = t_ref + [0.0, 1.2] * u.d, t_ref + [0.75, 2.0] * u.d
+    val = temporal_model.integral(t_min, t_max)
+
+    # mean of evaluate over each interval, weighted by its share of the total time
+    expected = []
+    for start, stop in zip(t_min, t_max):
+        time = start + np.linspace(0, 1, 10001) * (stop - start)
+        values = temporal_model(time)
+        expected.append(np.trapezoid(values, (time - start).to_value("d")))
+    expected = np.array(expected) / np.sum((t_max - t_min).to_value("d"))
+    assert_allclose(val, expected, rtol=1e-6)
 
 
 @requires_data()
@@ -656,6 +673,7 @@ def test_lightcurve_temporal_integral_broadcasting():
 
     assert val.shape == (2, 2)
     assert np.all(np.isfinite(val))
+
 
 def test_phase_curve_model_scale_serialisation(tmp_path):
     phase = np.linspace(0.0, 1, 101)
