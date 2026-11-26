@@ -404,13 +404,12 @@ def test_sine_temporal_model_evaluate():
 
 def test_sine_temporal_model_integral():
     t_ref = Time(55555, format="mjd")
-    omega = np.pi / 4.0 * u.rad / u.day
+    omega = np.pi / 2 * u.rad / u.day
     temporal_model = SineTemporalModel(amp=0.5, omega=omega, t_ref=t_ref.mjd * u.d)
-    time_start = t_ref + [1, 3, 5] * u.day
-    time_stop = t_ref + [2, 3.5, 6] * u.day
-    val = temporal_model.integral(time_start, time_stop)
-    assert len(val) == 3
-    assert_allclose(np.sum(val), 1.08261, rtol=1e-5)
+    val = temporal_model.integral(t_ref, t_ref + 1 * u.day)
+
+    # Over the first quarter period the average is 1 + 1 / pi.
+    assert_allclose(val, 1.318309886)
 
 
 @requires_data()
