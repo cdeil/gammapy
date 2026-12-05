@@ -527,8 +527,14 @@ class SourceCatalogObject4FGL(SourceCatalogObjectFermiBase):
                     warnings.simplefilter("ignore", FITSFixedWarning)
                     model = TemplateSpatialModel.read(path / filename)
             elif morph_type == "2D Gaussian":
+                # 4FGL gives the 68% containment semi-axes of Gaussian sources
                 model = GaussianSpatialModel(
-                    lon_0=ra, lat_0=dec, sigma=sigma, e=e, phi=phi, frame="icrs"
+                    lon_0=ra,
+                    lat_0=dec,
+                    sigma=sigma / Gauss2DPDF().containment_radius(0.68),
+                    e=e,
+                    phi=phi,
+                    frame="icrs",
                 )
             else:
                 raise ValueError(f"Invalid spatial model: {morph_type!r}")
@@ -915,8 +921,14 @@ class SourceCatalogObject3FGL(SourceCatalogObjectFermiBase):
                 )
                 model = TemplateSpatialModel.read(path / filename)
             elif morph_type == "2D Gaussian":
+                # 3FGL gives the 68% containment semi-axes of Gaussian sources
                 model = GaussianSpatialModel(
-                    lon_0=ra, lat_0=dec, sigma=sigma, e=e, phi=phi, frame="icrs"
+                    lon_0=ra,
+                    lat_0=dec,
+                    sigma=sigma / Gauss2DPDF().containment_radius(0.68),
+                    e=e,
+                    phi=phi,
+                    frame="icrs",
                 )
             else:
                 raise ValueError(f"Invalid spatial model: {morph_type!r}")
@@ -1354,8 +1366,14 @@ class SourceCatalogObject3FHL(SourceCatalogObjectFermiBase):
                 )
                 model = TemplateSpatialModel.read(path / filename)
             elif morph_type == "RadialGauss":
+                # 3FHL gives the 68% containment semi-axes of Gaussian sources
                 model = GaussianSpatialModel(
-                    lon_0=ra, lat_0=dec, sigma=sigma, e=e, phi=phi, frame="icrs"
+                    lon_0=ra,
+                    lat_0=dec,
+                    sigma=sigma / Gauss2DPDF().containment_radius(0.68),
+                    e=e,
+                    phi=phi,
+                    frame="icrs",
                 )
             else:
                 raise ValueError(f"Invalid morph_type: {morph_type!r}")

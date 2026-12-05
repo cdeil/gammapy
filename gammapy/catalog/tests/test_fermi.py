@@ -223,6 +223,16 @@ def test_4FGL_DR4(ref):
 
 
 @requires_data()
+def test_4FGL_DR4_gaussian_sigma():
+    cat = SourceCatalog4FGL("$GAMMAPY_DATA/catalogs/fermi/gll_psc_v35.fit.gz")
+    model = cat["4FGL J0617.2+2234e"].spatial_model()  # IC 443
+    assert "GaussianSpatialModel" in model.tag
+    # Model_SemiMajor is 0.27 deg; the released model XML has Sigma = 0.179 deg
+    assert_allclose(model.sigma.value, 0.179, rtol=2e-3)
+    assert_allclose(model.e.value, 0)
+
+
+@requires_data()
 def test_FL16Y():
     cat = SourceCatalog4FGL("$GAMMAPY_DATA/catalogs/fermi/gll_psc_v40.fit.gz")
 
@@ -294,7 +304,8 @@ class TestFermi4FGLObject:
         p = model.parameters
         assert_allclose(p["lon_0"].value, 94.309998)
         assert_allclose(p["lat_0"].value, 22.58)
-        assert_allclose(p["sigma"].value, 0.27)
+        # Model_SemiMajor = 0.27 deg is the 68% containment radius
+        assert_allclose(p["sigma"].value, 0.27 / 1.50959, rtol=1e-5)
 
         model = self.cat["4FGL J1443.0-6227e"].spatial_model()
         assert self.cat["4FGL J1443.0-6227e"].data_extended["version"] == 20
@@ -473,7 +484,8 @@ class TestFermi3FGLObject:
         p = model.parameters
         assert_allclose(p["lon_0"].value, 14.75)
         assert_allclose(p["lat_0"].value, -72.699997)
-        assert_allclose(p["sigma"].value, 1.35)
+        # Model_SemiMajor = 1.35 deg is the 68% containment radius
+        assert_allclose(p["sigma"].value, 1.35 / 1.50959, rtol=1e-5)
 
         model = self.cat[955].spatial_model()
         assert "DiskSpatialModel" in model.tag
@@ -614,6 +626,12 @@ class TestFermi3FHLObject:
         assert_allclose(0.5 * pos_err.width.value, 0.035713, rtol=1e-4)
         assert_allclose(model.position.ra.value, pos_err.center.ra.value)
         assert_allclose(model.position.dec.value, pos_err.center.dec.value)
+
+    def test_spatial_model_gaussian(self):
+        model = self.cat["3FHL J0617.2+2234e"].spatial_model()  # IC 443
+        assert "GaussianSpatialModel" in model.tag
+        # Model_SemiMajor is 0.27 deg; the released template has sigma 0.178 deg
+        assert_allclose(model.sigma.value, 0.27 / 1.50959, rtol=1e-5)
 
     @pytest.mark.parametrize("ref", SOURCES_3FHL, ids=lambda _: _["name"])
     def test_sky_model(self, ref):
