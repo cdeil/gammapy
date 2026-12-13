@@ -333,21 +333,34 @@ class FluxPoints(FluxMaps):
         hdu_all.writeto(filename, overwrite=overwrite, checksum=checksum)
 
     @staticmethod
-    def _convert_loglike_columns(table):
-        # TODO: check sign and factor 2 here
-        # https://github.com/gammapy/gammapy/pull/2546#issuecomment-554274318
-        # The idea below is to support the format here:
-        # https://gamma-astro-data-formats.readthedocs.io/en/latest/spectra/flux_points/index.html#likelihood-columns
-        # but internally to go to the uniform "stat"
+    def _convert_loglike_columns(table, format):
+        names = table.colnames
+        loglike_null = table["loglike_null"] if "loglike_null" in names else None
+        if (
+            loglike_null is None
+            and format == "gadf-sed"
+            and table.meta.get("SED_TYPE") == "likelihood"
+            and {"loglike", "ts", "ref_npred", "dloglike_scan"}.issubset(names)
+        ):
+            # GADF defines the scan relative to the null and permits it to be
+            # recovered from the required best-fit log-likelihood and TS.
+            loglike_null = table["loglike"] - table["ts"] / 2
 
-        if "loglike" in table.colnames and "stat" not in table.colnames:
-            table["stat"] = 2 * table["loglike"]
+        # Preserve the historical conversion for internal formats and input
+        # without an identified GADF null convention.
+        has_gadf_baseline = format == "gadf-sed" and loglike_null is not None
+        factor = -2 if has_gadf_baseline else 2
+        if "loglike" in names and "stat" not in names:
+            table["stat"] = factor * table["loglike"]
 
-        if "loglike_null" in table.colnames and "stat_null" not in table.colnames:
-            table["stat_null"] = 2 * table["loglike_null"]
+        if loglike_null is not None and "stat_null" not in names:
+            table["stat_null"] = factor * loglike_null
 
-        if "dloglike_scan" in table.colnames and "stat_scan" not in table.colnames:
-            table["stat_scan"] = 2 * table["dloglike_scan"]
+        if "dloglike_scan" in names and "stat_scan" not in names:
+            loglike_scan = table["dloglike_scan"]
+            if has_gadf_baseline:
+                loglike_scan = loglike_scan + loglike_null[..., np.newaxis]
+            table["stat_scan"] = factor * loglike_scan
 
         return table
 
@@ -402,7 +415,7 @@ class FluxPoints(FluxMaps):
             raise ValueError("Specifying the SED type is required")
 
         if sed_type == "likelihood":
-            table = cls._convert_loglike_columns(table)
+            table = cls._convert_loglike_columns(table, format)
             if reference_model is None:
                 reference_model = TemplateSpectralModel(
                     energy=flat_if_equal(table["e_ref"].quantity),

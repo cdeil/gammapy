@@ -49,6 +49,60 @@ def dataset():
     return dataset
 
 
+@pytest.mark.parametrize("baseline", ["null", "ts", "native"])
+def test_gadf_likelihood_sed_profile(baseline):
+    grid = np.array([0.0, 0.25, 1.0, 2.0, 3.0, 5.0, 12.0])
+    # Poisson log-likelihood up to an independent constant in each row.
+    mean = 2 + grid
+    counts = np.array([5, 1])[:, None]
+    loglike = counts * np.log(mean) - mean + np.array([-4.8, -7.0])[:, None]
+    best = loglike.max(axis=1)
+    null = loglike[:, 0]
+    e_min, e_max = [1, 2] * u.GeV, [2, 3] * u.GeV
+    e_ref = np.sqrt(e_min * e_max)
+    reference = PowerLawSpectralModel(index=0, amplitude="1e-10 cm-2 s-1 GeV-1")
+    table = Table(
+        {
+            "e_min": e_min,
+            "e_max": e_max,
+            "e_ref": e_ref,
+            "ref_dnde": reference(e_ref),
+            "ref_flux": reference.integral(e_min, e_max),
+            "ref_eflux": reference.energy_flux(e_min, e_max),
+            "ref_npred": [1.0, 1.0],
+            "norm": [3.0, 0.0],
+            "norm_err": [1.0, 1.0],
+            "norm_scan": [grid, grid],
+            "loglike": best,
+            "dloglike_scan": loglike - null[:, None],
+            "ts": 2 * (best - null),
+        },
+        meta={"SED_TYPE": "likelihood"},
+    )
+    if baseline == "null":
+        table["loglike_null"] = null
+    if baseline == "native":
+        table["stat"] = -2 * best
+        table["stat_null"] = -2 * null
+        table["stat_scan"] = -2 * loglike
+
+    points = FluxPoints.from_table(table, reference_model=reference)
+    model = reference.copy()
+    dataset = FluxPointsDataset(
+        models=[SkyModel(spectral_model=model)],
+        data=points,
+        stat_type="profile",
+        stat_kwargs={"interp_scale": "lin", "extrapolate": False},
+    )
+    for index, value in enumerate(grid):
+        model.amplitude.quantity = value * reference.amplitude.quantity
+        expected = 2 * (best - loglike[:, index])
+        assert_allclose(dataset.stat_array().ravel(), expected, rtol=0, atol=1e-12)
+    assert_allclose(points.stat.data.ravel(), -2 * best)
+    assert_allclose(points.stat_null.data.ravel(), -2 * null)
+    assert_allclose(points.stat_scan.data.reshape(loglike.shape), -2 * loglike)
+
+
 @requires_data()
 def test_flux_point_dataset_serialization(tmp_path):
     path = "$GAMMAPY_DATA/tests/spectrum/flux_points/diff_flux_points.fits"
