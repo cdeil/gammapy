@@ -1,4 +1,5 @@
 # Licensed under a 3-clause BSD style license - see LICENSE.rst
+import numpy as np
 from numpy.testing import assert_allclose, assert_equal
 import astropy.units as u
 from astropy.table import Table
@@ -70,19 +71,28 @@ def test_make_base_catalog_galactic():
     assert table["z_birth"].unit == "kpc"
     assert_allclose(d["z_birth"], 0.049088, atol=1e-5)
     assert table["x"].unit == "kpc"
-    assert_allclose(d["x"], -5.941061, atol=1e-5)
+    assert_allclose(d["x"], -5.942525, atol=1e-5)
     assert table["y"].unit == "kpc"
-    assert_allclose(d["y"], 3.081642, atol=1e-5)
+    assert_allclose(d["y"], 3.082756, atol=1e-5)
     assert table["z"].unit == "kpc"
-    assert_allclose(d["z"], 0.023161, atol=1e-5)
+    assert_allclose(d["z"], 0.065753, atol=1e-5)
     assert table["vx"].unit == "km/s"
-    assert_allclose(d["vx"], -150.727104, atol=1e-5)
+    assert_allclose(d["vx"], -153.336254, atol=1e-5)
     assert table["vy"].unit == "km/s"
-    assert_allclose(d["vy"], 114.648494, atol=1e-5)
+    assert_allclose(d["vy"], 116.633109, atol=1e-5)
     assert table["vz"].unit == "km/s"
-    assert_allclose(d["vz"], -46.193814, atol=1e-5)
+    assert_allclose(d["vz"], 29.690347, atol=1e-5)
     assert table["v_abs"].unit == "km/s"
     assert_allclose(d["v_abs"], 194.927693, atol=1e-5)
+
+
+def test_make_base_catalog_galactic_isotropic_velocity():
+    table = make_base_catalog_galactic(n_sources=10000, random_state=0)
+    cos_theta = table["vz"] / table["v_abs"]
+
+    # isotropic directions: cos(theta) uniform in [-1, 1], <cos^2(theta)> = 1/3
+    assert_allclose(np.mean(cos_theta), 0, atol=0.02)
+    assert_allclose(np.mean(cos_theta**2), 1 / 3, atol=0.01)
 
 
 def test_add_snr_parameters():
@@ -125,7 +135,7 @@ def test_add_pulsar_parameters():
     assert table["P1_birth"].unit == ""
     assert_allclose(table["P1_birth"], [6.558773e-13, 4.199198e-16], atol=1e-5)
     assert table["CharAge"].unit == "yr"
-    assert_allclose(table["CharAge"], [2.207394e-21, 1.638930e-24], atol=1e-5)
+    assert_allclose(table["CharAge"], [5.231385e03, 9.295538e06], rtol=1e-5)
     assert table["Tau0"].unit == "yr"
     assert_allclose(table["Tau0"], [5.131385e03, 9.294538e06], atol=1e-5)
     assert table["L_PSR"].unit == "erg / s"
@@ -160,19 +170,19 @@ def test_add_observed_parameters():
     assert len(table.colnames) == 20
 
     assert table["distance"].unit == "pc"
-    assert_allclose(d["distance"], 13016.572756, atol=1e-5)
+    assert_allclose(d["distance"], 13018.377766, atol=1e-5)
     assert table["GLON"].unit == "deg"
-    assert_allclose(d["GLON"], -27.156565, atol=1e-5)
+    assert_allclose(d["GLON"], -27.160062, atol=1e-5)
     assert table["GLAT"].unit == "deg"
-    assert_allclose(d["GLAT"], 0.101948, atol=1e-5)
+    assert_allclose(d["GLAT"], 0.289389, atol=1e-5)
     assert table["VGLON"].unit == "deg / Myr"
-    assert_allclose(d["VGLON"], 0.368166, atol=1e-5)
+    assert_allclose(d["VGLON"], 0.374443, atol=1e-5)
     assert table["VGLAT"].unit == "deg / Myr"
-    assert_allclose(d["VGLAT"], -0.209514, atol=1e-5)
+    assert_allclose(d["VGLAT"], 0.129210, atol=1e-5)
     assert table["RA"].unit == "deg"
-    assert_allclose(d["RA"], 244.347149, atol=1e-5)
+    assert_allclose(d["RA"], 244.138966, atol=1e-5)
     assert table["DEC"].unit == "deg"
-    assert_allclose(d["DEC"], -50.410142, atol=1e-5)
+    assert_allclose(d["DEC"], -50.277872, atol=1e-5)
 
 
 def test_chain_all():
@@ -193,4 +203,4 @@ def test_chain_all():
     assert table["r_out_PWN"].unit == "pc"
     assert_allclose(d["r_out_PWN"], 1.378224, atol=1e-4)
     assert table["RA"].unit == "deg"
-    assert_allclose(d["RA"], 244.347149, atol=1e-5)
+    assert_allclose(d["RA"], 244.138966, atol=1e-5)

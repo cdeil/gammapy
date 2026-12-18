@@ -1,5 +1,7 @@
 # Licensed under a 3-clause BSD style license - see LICENSE.rst
 import pytest
+import numpy as np
+import scipy.integrate
 from numpy.testing import assert_allclose
 from gammapy.astro.population.spatial import (
     CaseBattacharya1998,
@@ -15,7 +17,7 @@ test_cases = [
     {
         "class": FaucherKaspi2006,
         "x": [0.1, 1, 10],
-        "y": [0.0002221728797095, 0.00127106525755, 0.0797205770877],
+        "y": [0.000164234918510, 0.000939598475153, 0.0589311463161],
     },
     {
         "class": Lorimer2006,
@@ -55,3 +57,10 @@ def test_spatial_model(case):
     model = case["class"]()
     y = model(case["x"])
     assert_allclose(y, case["y"], rtol=1e-5)
+
+
+def test_faucher_kaspi_2006_normalisation():
+    # Gaussian with unit integral for amplitude = 1, see the model formula
+    model = FaucherKaspi2006(amplitude=2, r_0=7.04, sigma=1.83)
+    integral = scipy.integrate.quad(model, -np.inf, np.inf)[0]
+    assert_allclose(integral, 2, rtol=1e-6)

@@ -230,8 +230,8 @@ def make_base_catalog_galactic(
     )
     v = Quantity(v, "km/s")
 
-    # Draw random direction of initial velocity
-    theta = Quantity(random_state.uniform(0, np.pi, x.size), "rad")
+    # Draw random direction of initial velocity, isotropic on the sphere
+    theta = Quantity(np.arccos(random_state.uniform(-1, 1, x.size)), "rad")
     phi = Quantity(random_state.uniform(0, 2 * np.pi, x.size), "rad")
 
     # Compute new position

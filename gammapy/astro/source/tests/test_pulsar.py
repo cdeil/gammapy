@@ -76,8 +76,23 @@ def test_Pulsar_energy_integrated():
     assert_allclose(energies, pulsar.energy_integrated(time).value, rtol=0.2)
 
 
+def test_Pulsar_tau():
+    """Characteristic age P / (2 P_dot) equals tau_0 + t for n = 3"""
+    tau = pulsar.tau(time)
+    assert_quantity_allclose(tau, pulsar.tau_0 + time)
+
+    simple_pulsar = SimplePulsar(P=pulsar.period(time), P_dot=pulsar.period_dot(time))
+    assert_quantity_allclose(tau, simple_pulsar.tau)
+
+
 def test_Pulsar_magnetic_field():
     b = pulsar.magnetic_field(time)
     assert b.unit == "G"
     assert pulsar.B.unit == "G"
     assert_allclose(b.value, pulsar.B.value)
+
+
+def test_Pulsar_L_0():
+    pulsar = Pulsar(L_0="1e38 erg s-1")
+    assert_quantity_allclose(pulsar.L_0, Quantity(1e38, "erg s-1"))
+    assert_quantity_allclose(pulsar.luminosity_spindown(0), Quantity(1e38, "erg s-1"))
