@@ -672,7 +672,10 @@ class SourceCatalogObject4FGL(SourceCatalogObjectFermiBase):
         else:
             raise ValueError("Time intervals available are '1-year' or '2-month'")
 
-        energy_axis = MapAxis.from_energy_edges([50, 300000] * u.MeV)
+        # Flux_History and Flux2_History are integral fluxes from 100 MeV to
+        # 100 GeV (4FGL paper, Table 12); the TEMIN/TEMAX keywords of DR4 and
+        # later files give the 50 MeV - 1 TeV analysis range instead.
+        energy_axis = MapAxis.from_energy_edges([100, 100000] * u.MeV)
         geom = RegionGeom.create(region=self.position, axes=[energy_axis, time_axis])
 
         names = ["flux", "flux_errp", "flux_errn", "flux_ul", "ts"]

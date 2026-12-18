@@ -223,6 +223,14 @@ def test_4FGL_DR4(ref):
 
 
 @requires_data()
+def test_4FGL_DR4_lightcurve_energy_range():
+    cat = SourceCatalog4FGL("$GAMMAPY_DATA/catalogs/fermi/gll_psc_v35.fit.gz")
+    lc = cat["4FGL J0534.5+2200"].lightcurve(interval="1-year")
+    # Yearly fluxes are integrated from 100 MeV to 100 GeV (4FGL Table 12)
+    assert_allclose(lc.energy_axis.edges.to_value("MeV"), [100, 1e5])
+
+
+@requires_data()
 def test_FL16Y():
     cat = SourceCatalog4FGL("$GAMMAPY_DATA/catalogs/fermi/gll_psc_v40.fit.gz")
 
