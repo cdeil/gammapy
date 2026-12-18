@@ -468,6 +468,34 @@ def test_table_columns():
     assert_allclose(fp.n_dof.data.ravel(), table["n_dof"])
 
 
+@pytest.mark.parametrize("format", ["lightcurve", "profile"])
+def test_internal_loglike_column_conversion(format):
+    reference = PowerLawSpectralModel()
+    table = Table(
+        {
+            "e_min": [1.0] * u.TeV,
+            "e_max": [2.0] * u.TeV,
+            "e_ref": [1.5] * u.TeV,
+            "norm": [1.0],
+            "norm_scan": [[0.0, 1.0, 2.0]],
+            "loglike": [5.0],
+            "loglike_null": [7.0],
+            "dloglike_scan": [[3.0, 2.0, 4.0]],
+        },
+        meta={"SED_TYPE": "likelihood"},
+    )
+    if format == "lightcurve":
+        table["time_min"] = [60000.0]
+        table["time_max"] = [60001.0]
+    else:
+        table["x_ref"] = [1.0] * u.deg
+
+    points = FluxPoints.from_table(table, format=format, reference_model=reference)
+    assert_allclose(points.stat.data.ravel(), [10.0])
+    assert_allclose(points.stat_null.data.ravel(), [14.0])
+    assert_allclose(points.stat_scan.data.ravel(), [6.0, 4.0, 8.0])
+
+
 @requires_data()
 def test_resample_axis():
     lc_1d = FluxPoints.read(
