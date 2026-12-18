@@ -1513,11 +1513,16 @@ class SourceCatalogObject4FHL(SourceCatalogObjectFermiBase):
                 # Flux is set to zero for an upper-limit bin
                 flux.append(0.0)
 
-                # Unc_Flux contains the upper-limit value
                 if np.ma.is_masked(f_unc):
                     flux_ul.append(np.nan)
-                else:
+                elif masked or f.value <= 0:
+                    # Null flux (the row conversion turns a masked value with a
+                    # unit into 0): Unc_Flux is the 95% Bayesian upper limit
                     flux_ul.append(f_unc.to_value(flux_unit))
+                else:
+                    # Measured flux with sqrt(TS) < 2: Unc_Flux is its 1 sigma
+                    # error, so the limit is flux + n_sigma_ul * error
+                    flux_ul.append(compute_flux_points_ul(f, f_unc).to_value(flux_unit))
 
                 flux_err.append(np.nan)
             else:

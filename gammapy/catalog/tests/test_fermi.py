@@ -708,6 +708,18 @@ class TestFermi4FHLObject:
         desired = [4.67781803e-12, 1.75178524e-12, 0.00000000e00]
         assert_allclose(flux_points.flux.data[:, 0, 0], desired, rtol=1e-3)
 
+    def test_flux_points_ul_with_measured_flux(self):
+        # 171-585 GeV: flux 1.546e-12, 1 sigma error 1.772e-12, sqrt(TS) 1.21
+        table = self.cat["4FHL J0033.6-1921"].flux_points_table
+        assert table["is_ul"][1]
+        assert_allclose(table["flux_ul"][1], 5.0907575e-12, rtol=1e-6)
+        # 585-2000 GeV: null flux, Unc_Flux585_2000GeV is the 95% upper limit
+        assert table["is_ul"][2]
+        assert_allclose(
+            table["flux_ul"][2],
+            self.cat["4FHL J0033.6-1921"].data["Unc_Flux585_2000GeV"].value,
+        )
+
     def test_alias(self):
         for name in [
             "2MASS J00013275-4155252",
