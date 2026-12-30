@@ -3453,7 +3453,9 @@ class MapDatasetOnOff(MapDataset):
     def resample_energy_axis(self, energy_axis, name=None):
         """Resample MapDatasetOnOff over reconstructed energy edges.
 
-        Counts are summed taking into account safe mask.
+        Counts are summed over safe bins. The resampled alpha is weighted
+        by OFF counts. Bins without OFF counts use the ratio of the summed
+        ON and OFF acceptances instead.
 
         Parameters
         ----------
@@ -3488,7 +3490,18 @@ class MapDatasetOnOff(MapDataset):
                 axis=energy_axis, weights=self.mask_safe
             )
 
-            acceptance_off = acceptance * counts_off / norm_factor
+            with np.errstate(invalid="ignore"):
+                acceptance_off = acceptance * counts_off / norm_factor
+
+            # With no OFF counts the weighted alpha is undefined.
+            is_zero = counts_off.data == 0
+            if np.any(is_zero):
+                summed_off = self.acceptance_off.resample_axis(
+                    axis=energy_axis, weights=self.mask_safe
+                )
+                acceptance_off.data[is_zero] = summed_off.quantity[is_zero].to_value(
+                    acceptance_off.unit
+                )
 
         return self.__class__.from_map_dataset(
             dataset,

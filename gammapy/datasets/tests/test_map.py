@@ -2015,6 +2015,28 @@ def test_map_dataset_on_off_to_image():
     assert_allclose(image_dataset.counts_off, 1)
 
 
+def test_map_dataset_on_off_resample_zero_off():
+    axis = MapAxis.from_energy_bounds("1 TeV", "8 TeV", nbin=3)
+    geom = WcsGeom.create(npix=(2, 1), axes=[axis])
+    dataset = MapDatasetOnOff(
+        counts=Map.from_geom(geom, data=2),
+        counts_off=Map.from_geom(geom, data=0),
+        acceptance=Map.from_geom(geom, data=1),
+        acceptance_off=Map.from_geom(geom, data=5),
+        mask_safe=Map.from_geom(geom, data=True, dtype=bool),
+    )
+    dataset.acceptance_off.data[1] = 10
+    dataset.counts_off.data[:, 0, 1] = [1, 3, 5]
+    dataset.mask_safe.data[2] = False
+
+    same = dataset.resample_energy_axis(axis)
+    assert_allclose(same.stat_sum_likelihood(), dataset.stat_sum_likelihood())
+
+    # Sum safe acceptances in the first pixel and use OFF weights in the second.
+    image = dataset.to_image()
+    assert_allclose(image.acceptance_off.data.ravel(), [15, 16])
+
+
 def test_map_dataset_geom(geom, sky_model):
     e_true = MapAxis.from_energy_bounds("1 TeV", "10 TeV", nbin=5, name="energy_true")
     dataset = MapDataset.create(geom, energy_axis_true=e_true)
