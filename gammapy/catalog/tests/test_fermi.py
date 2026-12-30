@@ -183,20 +183,23 @@ SOURCES_3FHL = [
     ),
 ]
 
+# At fixed index the differential flux is linear in the Gaussian normalization.
+# Integrate its CDF over the index distribution to get the median and
+# half-width of the central 68.27% interval at 100 GeV.
 SOURCES_4FHL = [
     dict(
         idx=0,
         name="4FHL J0001.4-4153",
         spec_type=PowerLaw2SpectralModel,
-        dnde=u.Quantity(2.991882700606988e-11, "cm-2 s-1 TeV-1"),
-        dnde_err=u.Quantity(1.6055167161665306e-11, "cm-2 s-1 TeV-1"),
+        dnde=u.Quantity(3.004e-11, "cm-2 s-1 TeV-1"),
+        dnde_err=u.Quantity(1.696e-11, "cm-2 s-1 TeV-1"),
     ),
     dict(
         idx=4,
         name="4FHL J0008.1+4710",
         spec_type=PowerLaw2SpectralModel,
-        dnde=u.Quantity(1.1902616024831138e-11, "cm-2 s-1 TeV-1"),
-        dnde_err=u.Quantity(1.3002770988173156e-11, "cm-2 s-1 TeV-1"),
+        dnde=u.Quantity(1.217e-11, "cm-2 s-1 TeV-1"),
+        dnde_err=u.Quantity(1.325e-11, "cm-2 s-1 TeV-1"),
     ),
 ]
 
@@ -675,9 +678,8 @@ class TestFermi4FHLObject:
     def test_spectral_model(self, ref):
         model = self.cat[ref["idx"]].spectral_model()
 
-        dnde, dnde_errn, dnde_errp = model.evaluate_error(100 * u.GeV)
+        dnde, dnde_errn, dnde_errp = model.evaluate_error(100 * u.GeV, n_samples=20_000)
         dnde_err = (dnde_errn + dnde_errp) / 2.0
-        # bad but we could also remove the test on dnde_err as its not derived in the same way
 
         assert isinstance(model, ref["spec_type"])
         assert_quantity_allclose(dnde, ref["dnde"], rtol=5e-2)
