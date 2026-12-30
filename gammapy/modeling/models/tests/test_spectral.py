@@ -789,7 +789,8 @@ def test_pivot_energy():
 
     lp.alpha.error = "0.1126"
     lp.beta.error = "0.0670"
-    assert_quantity_allclose(lp.pivot_energy, 18.198706 * u.GeV, rtol=7e-2)
+    # For independent parameters the shape uncertainty vanishes at the reference.
+    assert_quantity_allclose(lp.pivot_energy, lp.reference.quantity, rtol=7e-2)
 
     compound_double = compound * ebl
     with pytest.raises(
@@ -1161,40 +1162,38 @@ class TestSpectralModelErrorPropagation:
             [3.04e-13, 0, 0.00904, 0.0284],
         ]
 
-    def test_evaluate_error_scalar(self):
-        # evaluate_error on scalar
-        out = self.model.evaluate_error(1 * u.TeV)
+        # At the fixed reference energy the flux is the Gaussian amplitude.
+        sigma = np.sqrt(1.31e-23)
+        self.expected_at_reference = [3.76e-11, sigma, sigma]
+
+    @pytest.mark.parametrize("energy", [1 * u.TeV, 1e6 * u.MeV])
+    def test_evaluate_error_scalar(self, energy):
+        out = self.model.evaluate_error(energy)
         assert isinstance(out, u.Quantity)
         assert out.unit == "cm-2 s-1 TeV-1"
         assert out.shape == (3,)
-        assert_allclose(out.data, [3.757824e-11, 3.142095e-12, 3.155082e-12], rtol=7e-2)
+        assert_allclose(out.value, self.expected_at_reference, rtol=0.05)
 
+    # Independent reference for the non-Gaussian intervals below: 2**18
+    # Sobol samples transformed with a Cholesky factor of the three free
+    # parameters and 24-point Gauss-Legendre integration in log energy.
     def test_evaluate_error_array(self):
-        out = self.model.evaluate_error([1, 100] * u.TeV)
+        out = self.model.evaluate_error([1, 100] * u.TeV, n_samples=20_000)
         assert out.shape == (3, 2)
-        expected = [
-            [3.756851e-11, 2.600163e-18],
-            [3.147163e-12, 2.539555e-18],
-            [3.163654e-12, 1.082997e-16],
-        ]
-        assert_allclose(out.data, expected, rtol=7e-1)
-
-    def test_evaluate_error_unit(self):
-        out = self.model.evaluate_error(1e6 * u.MeV)
-        assert out.unit == "cm-2 s-1 TeV-1"
-        assert_allclose(out.data, [3.757824e-11, 3.142095e-12, 3.155082e-12], rtol=7e-2)
+        assert_allclose(out[:, 0].value, self.expected_at_reference, rtol=0.05)
+        assert_allclose(out[:, 1].value, [2.46e-18, 2.40e-18, 1.07e-16], rtol=0.10)
 
     def test_integral_error(self):
         out = self.model.integral_error(1 * u.TeV, 10 * u.TeV)
         assert out.unit == "cm-2 s-1"
         assert out.shape == (3,)
-        assert_allclose(out.data, [2.205520e-11, 2.395797e-12, 2.905355e-12], rtol=7e-2)
+        assert_allclose(out.value, [2.207e-11, 2.61e-12, 3.11e-12], rtol=0.07)
 
     def test_energy_flux_error(self):
         out = self.model.energy_flux_error(1 * u.TeV, 10 * u.TeV)
         assert out.unit == "TeV cm-2 s-1"
         assert out.shape == (3,)
-        assert_allclose(out.data, [4.133955e-11, 6.634629e-12, 9.896814e-12], rtol=7e-2)
+        assert_allclose(out.value, [4.132e-11, 6.88e-12, 1.012e-11], rtol=0.07)
 
 
 def test_piecesenorm_model_error():
@@ -1229,9 +1228,10 @@ def test_dnde_error_ecpl_model():
         lambda_=0.08703226432146616 * u.Unit("TeV-1"),
         reference=1 * u.TeV,
     )
+    # Use the more precise entries from the lower triangle on both sides.
     model.covariance = [
-        [0.00204191498, -1.507724e-14, 0.0, -0.001834819, 0.0],
-        [-1.507724e-14, 1.6864740e-25, 0.0, 1.854251e-14, 0.0],
+        [0.00204191498, -1.507724e-14, 0.0, -0.001834819175, 0.0],
+        [-1.507724e-14, 1.6864740e-25, 0.0, 1.8542517e-14, 0.0],
         [0.0, 0.0, 0.0, 0.0, 0.0],
         [-0.001834819175, 1.8542517e-14, 0.0, 0.0032559101, 0.0],
         [0.0, 0.0, 0.0, 0.0, 0.0],

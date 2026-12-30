@@ -107,7 +107,7 @@ def test_covariance_sampling_with_physical_scales():
     )
     model.covariance = correlation * np.outer(std, std)
     samples = model.sample_parameters_from_covariance(
-        n_samples=50_000, random_state=42, free_only=False, scale_covariance=True
+        n_samples=50_000, random_state=42, free_only=False
     )
 
     assert np.all(samples[:, 1] == 80)
@@ -121,10 +121,10 @@ def test_covariance_sampling_with_physical_scales():
 
 @pytest.mark.parametrize("variance", [0, -1, 1])
 def test_covariance_sampling_warns_on_invalid_covariance(variance):
+    # Test the mixin directly. Model setters take the square root of the
+    # variance before the sampler can see a negative diagonal entry.
     parameters = Parameters([Parameter("x", 0), Parameter("y", 0)])
     covariance = Covariance(parameters, [[variance, 2], [2, 1]])
     sampler = SimpleNamespace(parameters=parameters, covariance=covariance)
     with pytest.warns(RuntimeWarning, match="positive-semidefinite"):
-        CovarianceMixin.sample_parameters_from_covariance(
-            sampler, n_samples=2, scale_covariance=True
-        )
+        CovarianceMixin.sample_parameters_from_covariance(sampler, n_samples=2)

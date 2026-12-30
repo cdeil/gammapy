@@ -252,7 +252,7 @@ class CovarianceMixin:
             model.covariance = subcovar
 
     def sample_parameters_from_covariance(
-        self, n_samples=1000, random_state=42, free_only=True, *, scale_covariance=False
+        self, n_samples=1000, random_state=42, free_only=True
     ):
         """Draw parameter samples from a multivariate normal distribution.
 
@@ -265,10 +265,6 @@ class CovarianceMixin:
             Passed to `~gammapy.utils.random.get_random_state`. Default is 42.
         free_only : bool, optional
             If True, sample only free parameters (default).
-        scale_covariance : bool, optional
-            Sample from the correlation matrix and restore each parameter's
-            scale. This improves numerical accuracy when uncertainties
-            differ by many orders of magnitude. Default is False.
 
         Returns
         -------
@@ -277,10 +273,10 @@ class CovarianceMixin:
 
         Notes
         -----
-        For example, the flux normalization of a spectrum can have a much
-        smaller uncertainty than its index in the chosen units. Scaling
-        avoids losing precision when factorizing this covariance matrix.
-        The samples for a given seed can differ from the default.
+        Samples are drawn from the correlation matrix and rescaled to the
+        parameter units. This avoids losing precision when uncertainties
+        differ by many orders of magnitude, as for a spectrum's flux
+        normalization and index.
         """
         n_samples = int(n_samples)
         rng = get_random_state(random_state)
@@ -293,9 +289,6 @@ class CovarianceMixin:
             covariance = self.covariance.data
 
         values = parameters.value
-        if not scale_covariance:
-            return rng.multivariate_normal(values, covariance, n_samples)
-
         variance = np.diag(covariance)
         fixed = variance == 0
         if (
@@ -308,6 +301,7 @@ class CovarianceMixin:
             return rng.multivariate_normal(values, covariance, n_samples)
 
         std = np.sqrt(variance)
+        # Leave zero-variance rows and columns at zero during scaling.
         scale = np.where(fixed, 1, std)
         correlation = covariance / scale[:, np.newaxis] / scale
         offsets = rng.multivariate_normal(np.zeros_like(values), correlation, n_samples)
