@@ -138,6 +138,21 @@ def test_contributes_car_axis_margins():
     assert not model.contributes(mask, margin=[2, 1] * u.deg)
 
 
+def test_contributes_car_seam():
+    geom = WcsGeom.create(proj="CAR", width=(360, 180), binsz=0.25)
+    mask = Map.from_geom(geom, dtype=bool)
+    spatial = GaussianSpatialModel(lon_0="-179.98 deg", lat_0="80 deg", sigma="0.2 deg")
+    model = SkyModel(PowerLawSpectralModel(), spatial)
+
+    # A source on the right edge reaches the left edge of the same row.
+    mask.data[679, 0] = True
+    assert model.contributes(mask)
+
+    # Enclosing a pole does not make the source span every latitude.
+    spatial.lat_0.value = 89.7
+    assert not model.contributes(mask)
+
+
 def test_contributes_region_mask():
     axis = MapAxis.from_edges(np.logspace(-1, 1, 3), unit=u.TeV, name="energy")
     geom = RegionGeom.create(

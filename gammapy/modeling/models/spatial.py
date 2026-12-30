@@ -220,36 +220,42 @@ class SpatialModel(ModelBase):
             return self(coords.lon, coords.lat)
 
     def _evaluation_width(self, geom, width):
-        """Projected cutout width for a source and its evaluation margin."""
-        if not isinstance(geom, WcsGeom) or geom.projection != "CAR":
+        """Project the sky footprint onto the cutout's pixel axes."""
+        if not isinstance(geom, WcsGeom) or not np.all(np.isfinite(width)):
             return width
 
-        # A CAR grid stretches longitude by an amount that depends on
-        # native latitude, which can differ from the source latitude.
-        coord = self.position.transform_to(geom.frame).spherical
-        native = geom.wcs.wcs.s2p([[coord.lon.deg, coord.lat.deg]], 0)
-        lat = abs(native["theta"][0])
-        lon_radius, lat_radius = np.broadcast_to(width.to_value("deg"), 2) / 2
-        if lon_radius != lat_radius:
-            # For separate axis margins, bound the longitude span at
-            # the most poleward latitude of the requested rectangle.
-            lat += lat_radius
-        # At a pole or longitude seam keep the entire row, even when
-        # centred on one edge. The cutout is trimmed to the map.
-        half_width = 360
-        if lat + lon_radius < 90:
-            extent = np.sin(np.deg2rad(lon_radius)) / np.cos(np.deg2rad(lat))
-            delta_lon = np.rad2deg(np.arcsin(min(extent, 1)))
-            if abs(native["phi"][0]) + delta_lon < 180:
-                half_width = delta_lon
+        position = self.position.transform_to(geom.frame)
+        center = np.array(geom.wcs.world_to_pixel(position))
+        if not np.all(np.isfinite(center)):
+            return width
 
-        size = 2 * np.array([half_width, lat_radius])
-        matrix = geom.wcs.pixel_scale_matrix
-        if matrix[0, 1] or matrix[1, 0]:
-            # Bound the projected rectangle along rotated pixel axes.
-            pixels = np.abs(np.linalg.inv(matrix)) @ size
-            return pixels * geom.pixel_scales
-        return size * u.deg
+        # Trace the boundary on the sphere before projecting it. A single
+        # pixel scale at the reference point can underestimate either extent.
+        angle = np.linspace(0, 360, 129) * u.deg
+        if width.size == 1:
+            boundary = position.directional_offset_by(angle, width / 2)
+        else:
+            # Separate margins describe a rectangle in the local sky frame.
+            x, y = np.cos(angle), np.sin(angle)
+            scale = 0.5 / np.maximum(abs(x), abs(y))
+            boundary = position.spherical_offsets_by(
+                width[0] * x * scale, width[1] * y * scale
+            )
+
+        pixels = np.array(geom.wcs.world_to_pixel(boundary))
+        radius = np.max(np.abs(pixels - center[:, None]), axis=1)
+
+        # Across a projection seam adjacent samples can jump to opposite
+        # edges. Keep the full span only along the affected pixel axis.
+        step = np.max(np.abs(np.diff(pixels)), axis=1)
+        broken = ~np.isfinite(radius) | (step > radius / 2)
+        if np.any(broken):
+            middle = np.array(geom.center_pix[:2])
+            extent = np.abs(center - middle) + middle
+            radius = np.where(broken, extent, radius)
+
+        # Keep the original margins and allow for partial edge pixels.
+        return np.maximum(width, (np.ceil(2 * radius) + 1) * geom.pixel_scales)
 
     def integrate_geom(self, geom, oversampling_factor=None):
         """Integrate model on `~gammapy.maps.Geom` or `~gammapy.maps.RegionGeom`.
@@ -282,20 +288,7 @@ class SpatialModel(ModelBase):
             wcs_geom = geom.to_wcs_geom().to_image()
 
         result = Map.from_geom(geom=wcs_geom)
-        integrated = Map.from_geom(wcs_geom)
-
         pix_scale = np.max(wcs_geom.pixel_scales.to_value("deg"))
-        if self.evaluation_radius is not None:
-            try:
-                width = 2 * np.maximum(
-                    self.evaluation_radius.to_value("deg"), pix_scale
-                )
-                width = self._evaluation_width(wcs_geom, width * u.deg)
-                wcs_geom_cut = wcs_geom.cutout(self.position, width)
-                integrated = Map.from_geom(wcs_geom_cut)
-            except (NoOverlapError, ValueError):
-                oversampling_factor = 1
-
         if oversampling_factor is None:
             if self.evaluation_bin_size_min is not None:
                 res_scale = self.evaluation_bin_size_min.to_value("deg")
@@ -308,10 +301,18 @@ class SpatialModel(ModelBase):
             else:
                 oversampling_factor = 1
 
+        cutout = wcs_geom
+        if oversampling_factor > 1 and self.evaluation_radius is not None:
+            try:
+                radius = max(self.evaluation_radius.to_value("deg"), pix_scale)
+                width = self._evaluation_width(wcs_geom, 2 * radius * u.deg)
+                cutout = wcs_geom.cutout(self.position, width)
+            except (NoOverlapError, ValueError):
+                oversampling_factor = 1
+
         if oversampling_factor > 1:
-            upsampled_geom = integrated.geom.upsample(
-                oversampling_factor, axis_name=None
-            )
+            integrated = Map.from_geom(cutout)
+            upsampled_geom = cutout.upsample(oversampling_factor, axis_name=None)
             # assume the upsampled solid angles are approximately factor**2 smaller
             values = self.evaluate_geom(upsampled_geom) / oversampling_factor**2
             upsampled = Map.from_geom(upsampled_geom, unit=values.unit)

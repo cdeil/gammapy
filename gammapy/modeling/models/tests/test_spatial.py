@@ -681,7 +681,7 @@ def test_integrate_wcs_geom(width, model):
     assert_allclose(integrated.data.sum(), 1, atol=tolerance)
 
 
-@pytest.mark.parametrize("lon, lat, centre", [(179.75, 0, 0), (0, 86, 80)])
+@pytest.mark.parametrize("lon, lat, centre", [(179.98, 80, 80), (0, 86, 80)])
 def test_integrate_car_seam_or_pole(lon, lat, centre):
     geom = WcsGeom.create(
         proj="CAR", npix=(720, 40), binsz=0.5, refpix=(360.5, 20.5 - centre / 0.5)
@@ -697,6 +697,18 @@ def test_integrate_car_rotated_axes():
     geom.wcs.wcs.pc = [[0, -1], [1, 0]]
     model = GaussianSpatialModel(lat_0="-75 deg", sigma="0.05 deg")
     assert_allclose(model.integrate_geom(geom).data.sum(), 1, atol=1e-5)
+
+
+@pytest.mark.parametrize("proj, refpix", [("TAN", (5076, 76)), ("AIT", (1076, 3976))])
+def test_integrate_off_axis(proj, refpix):
+    # Small patches far from the projection centre.
+    geom = WcsGeom.create(proj=proj, npix=151, binsz=0.02, refpix=refpix)
+    pos = geom.center_skydir
+    model = GaussianSpatialModel(lon_0=pos.ra, lat_0=pos.dec, sigma="0.05 deg")
+
+    # Compare the oversampled cutout to an evaluation on the entire image.
+    expected = (model.evaluate_geom(geom) * geom.solid_angle()).sum()
+    assert_allclose(model.integrate_geom(geom).data.sum(), expected.value, rtol=1e-5)
 
 
 def test_integrate_geom_no_overlap():
