@@ -143,3 +143,21 @@ def test_asmooth_map_dataset_on_off():
     assert_allclose(smoothed["counts"].data[0, 25, 25], 2)
     assert_allclose(smoothed["background"].data[0, 25, 25], 1)
     assert_allclose(smoothed["sqrt_ts"].data[0, 25, 25], 4.39, rtol=1e-2)
+
+
+def test_asmooth_no_edisp():
+    energy = MapAxis.from_energy_edges([1, 2, 4] * u.TeV)
+    geom = WcsGeom.create(npix=(9, 9), binsz=0.1, axes=[energy])
+    dataset = MapDataset.create(geom)
+    dataset.counts.data[:, 4, 4] = 100
+    dataset.background.data[...] = 1
+    dataset.exposure.data[0] = 1e8
+    dataset.exposure.data[1] = 2e8
+    dataset.mask_safe.data[...] = True
+
+    # Without energy dispersion the flux should match a diagonal response.
+    estimator = ASmoothMapEstimator(scales=[0.1] * u.deg, energy_edges=energy.edges)
+    expected = estimator.run(dataset)["flux"]
+    dataset.edisp = None
+    flux = estimator.run(dataset)["flux"]
+    assert_allclose(flux.data, expected.data)

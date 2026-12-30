@@ -8,6 +8,7 @@ from astropy.coordinates import SkyCoord
 from astropy.table import Table
 from gammapy.datasets import SpectrumDataset, SpectrumDatasetOnOff
 from gammapy.datasets.map import MapEvaluator
+from gammapy.irf import EDispKernel
 from gammapy.maps import Map, MapAxis, TimeMapAxis, WcsNDMap
 from gammapy.modeling import Parameter
 from gammapy.modeling.models import (
@@ -249,6 +250,8 @@ def find_peaks_in_flux_map(maps, threshold, min_distance=1):
 def estimate_exposure_reco_energy(dataset, spectral_model=None, normalize=True):
     """Estimate an exposure map in reconstructed energy.
 
+    If the dataset has no energy dispersion, assume perfect energy resolution.
+
     Parameters
     ----------
     dataset : `~gammapy.datasets.MapDataset` or `~gammapy.datasets.MapDatasetOnOff`
@@ -303,7 +306,10 @@ def estimate_exposure_reco_energy(dataset, spectral_model=None, normalize=True):
     if dataset.edisp is not None:
         edisp = dataset.edisp.get_edisp_kernel(position=None, energy_axis=energy_axis)
     else:
-        edisp = None
+        edisp = EDispKernel.from_diagonal_response(
+            energy_axis_true=dataset.exposure.geom.axes["energy_true"],
+            energy_axis=energy_axis,
+        )
 
     eval = MapEvaluator(model=model, exposure=dataset.exposure, edisp=edisp)
     reco_exposure = eval.compute_npred()
