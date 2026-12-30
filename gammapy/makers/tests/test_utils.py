@@ -557,6 +557,29 @@ class TestTheta2Table:
                 )
             )
 
+    def test_overlapping_off_regions_per_observation(self):
+        # Only the closer pointing needs to fall back to one reflected region.
+        near = self.observations[1]
+        far = Observation(
+            events=near.events,
+            gti=near.gti,
+            pointing=FixedPointingInfo(fixed_icrs=SkyCoord(0, 0.65, unit="deg")),
+        )
+        axis = MapAxis.from_edges([0, 0.05, 0.1, 0.2], unit="deg2")
+        position = SkyCoord(0, 0, unit="deg")
+
+        for observations in ([near, far], [far, near]):
+            maker = ThetaSquaredTable(
+                observations, axis, position, off_regions_number=3
+            )
+            table = maker.run()
+            # One OFF event from each pointing, with an empty bin in between.
+            assert_allclose(table["counts_off"], [1, 0, 1])
+            assert_allclose(table["alpha"], [1, 2 / 3, 1 / 3])
+            assert_allclose(table["acceptance_off"], [2, 3, 6])
+            assert_allclose(table["excess"], [3, 0, -1 / 3])
+            assert maker.off_regions_number == 3
+
     @pytest.mark.parametrize(
         "case_config",
         [

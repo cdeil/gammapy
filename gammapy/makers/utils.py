@@ -409,8 +409,11 @@ def make_theta_squared_table(
     By default, the OFF theta2 profile is extracted from a mirror position
     radially symmetric in the FOV to pos_on.
 
-    The ON and OFF regions are assumed to be of the same size, so the normalisation
-    factor between both region alpha = 1.
+    Each OFF region has the same size as the ON region. For each observation,
+    alpha is the reciprocal of the number of OFF regions used. For a stack,
+    alpha is weighted by the OFF counts in each bin to preserve the summed
+    excess. Bins without OFF counts use the livetime-weighted mean.
+    The effective OFF acceptance is the ON acceptance divided by alpha.
 
     Parameters
     ----------
@@ -428,9 +431,8 @@ def make_theta_squared_table(
         is evaluated. For now, only one interval is accepted.
         Default is None.
     off_regions_number : `int`, optional
-        Number of OFF regions. Default is 1. **WARNING**: the user should
-        be aware that, if regions overlap, only the reflected OFF
-        region will be considered.
+        Number of OFF regions. Default is 1. If regions overlap, only the
+        reflected OFF region is used for that observation.
 
     Returns
     -------
@@ -457,8 +459,11 @@ class ThetaSquaredTable:
     By default, the OFF theta2 profile is extracted from a mirror position
     radially symmetric in the FOV to pos_on.
 
-    The ON and OFF regions are assumed to be of the same size, so the normalisation
-    factor between both region alpha = 1.
+    Each OFF region has the same size as the ON region. For each observation,
+    alpha is the reciprocal of the number of OFF regions used. For a stack,
+    alpha is weighted by the OFF counts in each bin to preserve the summed
+    excess. Bins without OFF counts use the livetime-weighted mean.
+    The effective OFF acceptance is the ON acceptance divided by alpha.
 
     Parameters
     ----------
@@ -477,9 +482,8 @@ class ThetaSquaredTable:
         is evaluated. For now, only one interval is accepted.
         Default is None.
     off_regions_number : `int`, optional
-        Number of OFF regions. Default is 1. **WARNING**: the user should
-        be aware that, if regions overlap, only the reflected OFF
-        region will be considered.
+        Number of OFF regions. Default is 1. If regions overlap, only the
+        reflected OFF region is used for that observation.
 
     Returns
     -------
@@ -519,36 +523,31 @@ class ThetaSquaredTable:
         self.table["counts"] = 0
         self.table["counts_off"] = 0.0
         self.table["acceptance"] = 0.0
-        self.table["acceptance_off"] = 0.0
 
-        alpha_tot = np.zeros(len(self.table))
-        livetime_tot = 0
+        background_counts = np.zeros(len(self.table))
+        weighted_alpha = 0.0
+        livetime_tot = 0.0
 
         self.create_off = self.position_off is None
         self._check_theta2_inputs()
 
         for observation in self.observations:
-            counts, counts_off = self._calc_theta2(observation)
-
+            counts, counts_off, n_off = self._calc_theta2(observation)
             self.table["counts"] += counts
             self.table["counts_off"] += counts_off
+            self.table["acceptance"] += 1
+            background_counts += counts_off / n_off
 
-            # Normalisation between ON and OFF is one
-            acceptance = np.ones(self.theta_squared_axis.nbin)
-            acceptance_off = (
-                np.ones(self.theta_squared_axis.nbin) * self.off_regions_number
-            )
+            livetime = observation.observation_live_time_duration.to_value("s")
+            weighted_alpha += livetime / n_off
+            livetime_tot += livetime
 
-            self.table["acceptance"] += acceptance
-            self.table["acceptance_off"] += acceptance_off
-            alpha = acceptance / acceptance_off
-            alpha_tot += alpha * observation.observation_live_time_duration.to_value(
-                "s"
-            )
-            livetime_tot += observation.observation_live_time_duration.to_value("s")
-
-        alpha_tot /= livetime_tot
-        self.table["alpha"] = alpha_tot
+        # Preserve the sum of the background estimates, as in MapDatasetOnOff.stack.
+        counts_off = self.table["counts_off"]
+        alpha = np.full(len(self.table), np.divide(weighted_alpha, livetime_tot))
+        np.divide(background_counts, counts_off, out=alpha, where=counts_off > 0)
+        self.table["acceptance_off"] = self.table["acceptance"] / alpha
+        self.table["alpha"] = alpha
 
         stat = WStatCountsStatistic(
             self.table["counts"], self.table["counts_off"], self.table["alpha"]
@@ -621,8 +620,8 @@ class ThetaSquaredTable:
 
         Returns
         -------
-        off_regions : `~astropy.coordinates.SkyCoord`
-            Pointing coordinates of the observation of interest.
+        off_regions : list of `~regions.CircleSkyRegion`
+            OFF regions for this observation.
         """
         if self.create_off:
             wobble = background.WobbleRegionsFinder(self.off_regions_number)
@@ -631,11 +630,8 @@ class ThetaSquaredTable:
             )[0]
 
             if len(off_regions) == 0:
-                log.warning(
-                    "No OFF regions were found, so only one reflected OFF region will be used."
-                )
-                self.off_regions_number = 1
-                wobble = background.WobbleRegionsFinder(self.off_regions_number)
+                log.warning("Using one reflected OFF region for this observation.")
+                wobble = background.WobbleRegionsFinder(1)
                 off_regions = wobble.run(
                     region=self.on_region, center=observation.pointing.fixed_icrs
                 )[0]
@@ -647,7 +643,7 @@ class ThetaSquaredTable:
         return off_regions
 
     def _calc_theta2(self, observation):
-        """Calculate off regions for the theta2 distribution.
+        """Count events in the ON and OFF regions for one observation.
 
         Parameters
         ----------
@@ -684,7 +680,7 @@ class ThetaSquaredTable:
             )
             counts_off += counts_off_regions
 
-        return counts, counts_off
+        return counts, counts_off, len(off_regions)
 
 
 def make_counts_rad_max(geom, rad_max, events):
