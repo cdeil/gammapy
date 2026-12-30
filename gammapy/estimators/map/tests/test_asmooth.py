@@ -1,11 +1,12 @@
 # Licensed under a 3-clause BSD style license - see LICENSE.rst
 import pytest
+import numpy as np
 from numpy.testing import assert_allclose
 import astropy.units as u
-from astropy.convolution import Tophat2DKernel
+from astropy.convolution import Gaussian2DKernel, Tophat2DKernel
 from gammapy.datasets import Datasets, MapDataset, MapDatasetOnOff
 from gammapy.estimators import ASmoothMapEstimator
-from gammapy.maps import Map, MapAxis, WcsNDMap
+from gammapy.maps import Map, MapAxis, WcsGeom, WcsNDMap
 from gammapy.utils.testing import requires_data
 
 
@@ -84,6 +85,30 @@ def test_asmooth_dataset(input_dataset):
     for name in smoothed:
         actual = smoothed[name].data[0, 20, 25]
         assert_allclose(actual, desired[name], rtol=1e-2)
+
+
+@pytest.mark.parametrize("kernel", [Gaussian2DKernel, Tophat2DKernel])
+@pytest.mark.parametrize("threshold", [2.5, 100])
+def test_asmooth_flux_mask(kernel, threshold):
+    energy = MapAxis.from_energy_edges([1, 2] * u.TeV)
+    geom = WcsGeom.create(npix=(15, 15), binsz=0.1, axes=[energy])
+    dataset = MapDataset.create(geom)
+    dataset.counts.data[...] = 10
+    dataset.background.data[...] = 1
+    dataset.exposure.data[...] = 1e8
+    dataset.mask_safe.data[...] = True
+    dataset.mask_safe.data[:, 5, 5] = False
+    dataset.exposure.data[:, 5, 5] = 0
+
+    estimator = ASmoothMapEstimator(
+        scales=[0.1] * u.deg, kernel=kernel, threshold=threshold
+    )
+    flux = estimator.run(dataset)["flux"].data[0]
+
+    # Exclude the missing pixel from smoothing and the below-threshold mean.
+    assert np.isnan(flux[5, 5])
+    assert np.isfinite(flux).sum() == flux.size - 1
+    assert_allclose(flux[5, 6], 9e-12, rtol=1e-6)
 
 
 def test_asmooth_map_dataset_on_off():

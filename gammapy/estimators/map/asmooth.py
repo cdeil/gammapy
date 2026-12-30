@@ -28,6 +28,9 @@ class ASmoothMapEstimator(Estimator):
 
     Algorithm based on [1]_.
 
+    Pixels outside the safe mask or without positive exposure are excluded
+    from the flux average and have NaN flux in the output.
+
     The algorithm was slightly adapted to also allow Li & Ma  to estimate the
     sqrt(TS) of a feature in the image.
 
@@ -250,8 +253,20 @@ class ASmoothMapEstimator(Estimator):
         cubes["background"] = scale_cube(background, kernels)
 
         if exposure is not None:
-            flux = (dataset_image.counts - background) / exposure
-            cubes["flux"] = scale_cube(flux.data[0], kernels)
+            with np.errstate(divide="ignore", invalid="ignore"):
+                flux = (dataset_image.counts - background) / exposure
+            valid = np.isfinite(flux.data[0]) & (exposure.data[0] > 0)
+            if dataset_image.mask_safe is not None:
+                valid &= dataset_image.mask_safe.data[0]
+
+            cubes["flux"] = scale_cube(np.where(valid, flux.data[0], 0), kernels)
+            if not valid.all():
+                # Remove only the missing pixels' weight, preserving edge padding.
+                norm = np.array([kernel.array.sum() for kernel in kernels])
+                weight = 1 - scale_cube((~valid).astype(float), kernels) / norm
+                np.divide(
+                    cubes["flux"], weight, out=cubes["flux"], where=valid[..., None]
+                )
 
         cubes["sqrt_ts"] = self._sqrt_ts_cube(cubes, method=self.method)
 
@@ -265,7 +280,8 @@ class ASmoothMapEstimator(Estimator):
             # set remaining pixels with sqrt_ts < threshold to mean value
             if name in ["counts", "background"]:
                 mask = np.isnan(data)
-                data[mask] = np.mean(locals()[name][mask])
+                if mask.any():
+                    data[mask] = np.mean(locals()[name][mask])
                 result[name] = WcsNDMap(geom, data, unit="")
             else:
                 unit = "deg" if name == "scale" else ""
@@ -273,8 +289,10 @@ class ASmoothMapEstimator(Estimator):
 
         if exposure is not None:
             data = smoothed["flux"]
-            mask = np.isnan(data)
-            data[mask] = np.mean(flux.data[0][mask])
+            data[~valid] = np.nan
+            mask = np.isnan(data) & valid
+            if mask.any():
+                data[mask] = np.mean(flux.data[0][mask])
             result["flux"] = WcsNDMap(geom, data, unit=flux.unit)
 
         return result
