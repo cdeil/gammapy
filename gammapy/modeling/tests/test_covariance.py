@@ -1,10 +1,14 @@
 # Licensed under a 3-clause BSD style license - see LICENSE.rst
 """Unit tests for the Covariance class"""
 
+from types import SimpleNamespace
+
 import pytest
 import numpy as np
 from numpy.testing import assert_allclose
 from gammapy.modeling import Covariance, Parameter, Parameters
+from gammapy.modeling.covariance import CovarianceMixin
+from gammapy.modeling.models import LogParabolaSpectralModel
 from gammapy.utils.testing import mpl_plot_check
 
 
@@ -86,3 +90,41 @@ def test_diagonal_storage_dense_input(covariance):
     """Covariance from explicit data keeps the dense matrix as-is."""
     assert covariance._data is not None
     assert_allclose(covariance.data, np.ones((2, 2)))
+
+
+def test_covariance_sampling_with_physical_scales():
+    model = LogParabolaSpectralModel(
+        amplitude="6e-12 cm-2 s-1 GeV-1", reference="80 GeV", alpha=2.35, beta=0.12
+    )
+    std = np.array([4e-14, 0, 0.019, 0.011])
+    correlation = np.array(
+        [
+            [1, 0, -0.60, 0.35],
+            [0, 0, 0, 0],
+            [-0.60, 0, 1, -0.25],
+            [0.35, 0, -0.25, 1],
+        ]
+    )
+    model.covariance = correlation * np.outer(std, std)
+    samples = model.sample_parameters_from_covariance(
+        n_samples=50_000, random_state=42, free_only=False, scale_covariance=True
+    )
+
+    assert np.all(samples[:, 1] == 80)
+    active = std > 0
+    offsets = (samples[:, active] - model.parameters.value[active]) / std[active]
+    assert_allclose(offsets.mean(axis=0), 0, atol=0.02)
+    assert_allclose(
+        np.cov(offsets, rowvar=False), correlation[np.ix_(active, active)], atol=0.03
+    )
+
+
+@pytest.mark.parametrize("variance", [0, -1, 1])
+def test_covariance_sampling_warns_on_invalid_covariance(variance):
+    parameters = Parameters([Parameter("x", 0), Parameter("y", 0)])
+    covariance = Covariance(parameters, [[variance, 2], [2, 1]])
+    sampler = SimpleNamespace(parameters=parameters, covariance=covariance)
+    with pytest.warns(RuntimeWarning, match="positive-semidefinite"):
+        CovarianceMixin.sample_parameters_from_covariance(
+            sampler, n_samples=2, scale_covariance=True
+        )

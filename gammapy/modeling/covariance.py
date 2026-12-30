@@ -252,9 +252,9 @@ class CovarianceMixin:
             model.covariance = subcovar
 
     def sample_parameters_from_covariance(
-        self, n_samples=1000, random_state=42, free_only=True
+        self, n_samples=1000, random_state=42, free_only=True, *, scale_covariance=False
     ):
-        """Create parameters samples from covariance using multivariate normal distribution.
+        """Draw parameter samples from a multivariate normal distribution.
 
         Parameters
         ----------
@@ -265,11 +265,22 @@ class CovarianceMixin:
             Passed to `~gammapy.utils.random.get_random_state`. Default is 42.
         free_only : bool, optional
             If True, sample only free parameters (default).
+        scale_covariance : bool, optional
+            Sample from the correlation matrix and restore each parameter's
+            scale. This improves numerical accuracy when uncertainties
+            differ by many orders of magnitude. Default is False.
 
         Returns
         -------
         param_samples : np.array
-            Array of parameters samples
+            Array of sampled parameter values.
+
+        Notes
+        -----
+        For example, the flux normalization of a spectrum can have a much
+        smaller uncertainty than its index in the chosen units. Scaling
+        avoids losing precision when factorizing this covariance matrix.
+        The samples for a given seed can differ from the default.
         """
         n_samples = int(n_samples)
         rng = get_random_state(random_state)
@@ -281,4 +292,23 @@ class CovarianceMixin:
             parameters = self.parameters
             covariance = self.covariance.data
 
-        return rng.multivariate_normal(parameters.value, covariance, n_samples)
+        values = parameters.value
+        if not scale_covariance:
+            return rng.multivariate_normal(values, covariance, n_samples)
+
+        variance = np.diag(covariance)
+        fixed = variance == 0
+        if (
+            not np.all(np.isfinite(variance))
+            or np.any(variance < 0)
+            or np.any(covariance[fixed, :])
+            or np.any(covariance[:, fixed])
+        ):
+            # Keep NumPy's diagnostics for invalid variances and cross-covariances.
+            return rng.multivariate_normal(values, covariance, n_samples)
+
+        std = np.sqrt(variance)
+        scale = np.where(fixed, 1, std)
+        correlation = covariance / scale[:, np.newaxis] / scale
+        offsets = rng.multivariate_normal(np.zeros_like(values), correlation, n_samples)
+        return values + std * offsets
