@@ -264,10 +264,11 @@ class Datasets(collections.abc.MutableSequence):
     def stat_sum(self):
         """Compute joint statistic function value."""
         prior_stat_sum = 0.0
-        if self.models is not None:
-            prior_stat_sum = self.models.parameters.prior_stat_sum()
-            if self.models._penalties is not None:
-                for penalty in self.models._penalties:
+        models = self.models
+        if models is not None:
+            prior_stat_sum = models.parameters.prior_stat_sum()
+            if models._penalties is not None:
+                for penalty in models._penalties:
                     prior_stat_sum += penalty.stat_sum()
 
         stat_sum = 0.0

@@ -4,12 +4,13 @@ import pytest
 import numpy as np
 import astropy.units as u
 from numpy.testing import assert_allclose, assert_equal
-from gammapy.datasets import Datasets, SpectrumDatasetOnOff
+from gammapy.datasets import Datasets, MapDataset, SpectrumDatasetOnOff
 from gammapy.datasets.tests.test_map import get_map_dataset
 from gammapy.maps import MapAxis, WcsGeom
 from gammapy.modeling import Fit
 from gammapy.modeling.models import (
     FoVBackgroundModel,
+    GaussianPrior,
     Models,
     SkyModel,
     PiecewiseNormSpectralModel,
@@ -107,6 +108,37 @@ def test_datasets_types(datasets):
 def test_datasets_likelihood(datasets):
     likelihood = datasets.stat_sum()
     assert_allclose(likelihood, 14472200.0002)
+
+
+def test_datasets_stat_sum_reads_models_once():
+    class CountedDatasets(Datasets):
+        reads = 0
+
+        @Datasets.models.getter
+        def models(self):
+            self.reads += 1
+            return super().models
+
+    energy = MapAxis.from_energy_bounds("1 TeV", "2 TeV", nbin=1, name="energy")
+    geom = WcsGeom.create(npix=(2, 2), binsz=0.1, axes=[energy])
+    datasets = CountedDatasets([MapDataset.create(geom, name=n) for n in ("a", "b")])
+    for dataset in datasets:
+        dataset.counts.data[...] = 1
+        dataset.background.data[...] = 2
+        dataset.mask_safe.data[...] = True
+
+    models = [FoVBackgroundModel(dataset_name=d.name) for d in datasets]
+    norm = models[0].spectral_model.norm
+    norm.prior = GaussianPrior()
+    models[1].spectral_model.norm = norm
+    datasets.models = Models(models, penalties=GaussianPriorPenalty([norm], lambda_=2))
+
+    # Cash for eight pixels, plus one prior and penalty on the shared norm.
+    assert_allclose(datasets.stat_sum(), 25.747522)
+    assert datasets.reads == 1
+    norm.value = 1.5
+    assert_allclose(datasets.stat_sum(), 39.010080)
+    assert datasets.reads == 2
 
 
 @requires_data()
