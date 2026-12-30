@@ -681,6 +681,24 @@ def test_integrate_wcs_geom(width, model):
     assert_allclose(integrated.data.sum(), 1, atol=tolerance)
 
 
+@pytest.mark.parametrize("lon, lat, centre", [(179.75, 0, 0), (0, 86, 80)])
+def test_integrate_car_seam_or_pole(lon, lat, centre):
+    geom = WcsGeom.create(
+        proj="CAR", npix=(720, 40), binsz=0.5, refpix=(360.5, 20.5 - centre / 0.5)
+    )
+    model = GaussianSpatialModel(lon_0=lon * u.deg, lat_0=lat * u.deg, sigma="1 deg")
+    assert_allclose(model.integrate_geom(geom).data.sum(), 1, atol=1e-4)
+
+
+def test_integrate_car_rotated_axes():
+    geom = WcsGeom.create(
+        proj="CAR", npix=(101, 201), binsz=0.02, refpix=(51 + 75 / 0.02, 101)
+    )
+    geom.wcs.wcs.pc = [[0, -1], [1, 0]]
+    model = GaussianSpatialModel(lat_0="-75 deg", sigma="0.05 deg")
+    assert_allclose(model.integrate_geom(geom).data.sum(), 1, atol=1e-5)
+
+
 def test_integrate_geom_no_overlap():
     center = SkyCoord("0d", "0d", frame="icrs")
     model = GaussianSpatialModel(

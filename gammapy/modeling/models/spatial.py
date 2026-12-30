@@ -219,6 +219,38 @@ class SpatialModel(ModelBase):
         else:
             return self(coords.lon, coords.lat)
 
+    def _evaluation_width(self, geom, width):
+        """Projected cutout width for a source and its evaluation margin."""
+        if not isinstance(geom, WcsGeom) or geom.projection != "CAR":
+            return width
+
+        # A CAR grid stretches longitude by an amount that depends on
+        # native latitude, which can differ from the source latitude.
+        coord = self.position.transform_to(geom.frame).spherical
+        native = geom.wcs.wcs.s2p([[coord.lon.deg, coord.lat.deg]], 0)
+        lat = abs(native["theta"][0])
+        lon_radius, lat_radius = np.broadcast_to(width.to_value("deg"), 2) / 2
+        if lon_radius != lat_radius:
+            # For separate axis margins, bound the longitude span at
+            # the most poleward latitude of the requested rectangle.
+            lat += lat_radius
+        # At a pole or longitude seam keep the entire row, even when
+        # centred on one edge. The cutout is trimmed to the map.
+        half_width = 360
+        if lat + lon_radius < 90:
+            extent = np.sin(np.deg2rad(lon_radius)) / np.cos(np.deg2rad(lat))
+            delta_lon = np.rad2deg(np.arcsin(min(extent, 1)))
+            if abs(native["phi"][0]) + delta_lon < 180:
+                half_width = delta_lon
+
+        size = 2 * np.array([half_width, lat_radius])
+        matrix = geom.wcs.pixel_scale_matrix
+        if matrix[0, 1] or matrix[1, 0]:
+            # Bound the projected rectangle along rotated pixel axes.
+            pixels = np.abs(np.linalg.inv(matrix)) @ size
+            return pixels * geom.pixel_scales
+        return size * u.deg
+
     def integrate_geom(self, geom, oversampling_factor=None):
         """Integrate model on `~gammapy.maps.Geom` or `~gammapy.maps.RegionGeom`.
 
@@ -258,6 +290,7 @@ class SpatialModel(ModelBase):
                 width = 2 * np.maximum(
                     self.evaluation_radius.to_value("deg"), pix_scale
                 )
+                width = self._evaluation_width(wcs_geom, width * u.deg)
                 wcs_geom_cut = wcs_geom.cutout(self.position, width)
                 integrated = Map.from_geom(wcs_geom_cut)
             except (NoOverlapError, ValueError):

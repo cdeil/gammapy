@@ -1283,6 +1283,35 @@ def test_stack(sky_model):
     assert_allclose(stacked.counts.data.sum(), 14400.0, 1e-5)
 
 
+@pytest.mark.parametrize("sigma", [0.05, 0.08])
+def test_npred_car_high_latitude(sigma):
+    # A patch of a CAR survey grid with its reference pixel on the equator.
+    energy = MapAxis.from_energy_edges([1, 10] * u.TeV)
+    geom = WcsGeom.create(
+        proj="CAR",
+        npix=(201, 101),
+        binsz=0.02,
+        refpix=(101, 51 + 75 / 0.02),
+        axes=[energy],
+    )
+    dataset = MapDataset.create(geom)
+    dataset.psf = dataset.edisp = None
+    dataset.exposure.data[...] = 1e9
+    dataset.mask_safe.data[...] = True
+
+    # Only the narrower source also uses an oversampled spatial cutout.
+    spatial = GaussianSpatialModel(lat_0="-75 deg", sigma=sigma * u.deg)
+    spectrum = PowerLawSpectralModel(index=2, amplitude="1e-10 cm-2 s-1 TeV-1")
+    model = SkyModel(spectral_model=spectrum, spatial_model=spatial)
+    dataset.models = [model]
+    assert_allclose(dataset.npred_signal().data.sum(), 900, rtol=1e-5)
+
+    # A 0.5 deg longitude difference is only 0.13 deg on the sky here.
+    dataset.mask_safe.data[...] = False
+    dataset.mask_safe.data[0, 50, 125] = True
+    assert model.contributes(dataset.mask_safe)
+
+
 @requires_data()
 def test_npred(sky_model, geom, geom_etrue):
     dataset = get_map_dataset(geom, geom_etrue)

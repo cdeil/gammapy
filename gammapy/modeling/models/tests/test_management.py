@@ -127,6 +127,17 @@ def test_contributes():
     assert model4.contributes(mask, margin=0 * u.deg)
 
 
+def test_contributes_car_axis_margins():
+    geom = WcsGeom.create(proj="CAR", npix=(61, 61), binsz=0.1)
+    mask = Map.from_geom(geom, dtype=bool)
+    model = SkyModel(PowerLawSpectralModel(), GaussianSpatialModel(sigma="0.2 deg"))
+
+    # Only the larger latitude margin reaches the pixel 1.8 degrees north.
+    mask.data[48, 30] = True
+    assert model.contributes(mask, margin=[1, 2] * u.deg)
+    assert not model.contributes(mask, margin=[2, 1] * u.deg)
+
+
 def test_contributes_region_mask():
     axis = MapAxis.from_edges(np.logspace(-1, 1, 3), unit=u.TeV, name="energy")
     geom = RegionGeom.create(

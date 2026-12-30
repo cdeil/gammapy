@@ -275,10 +275,9 @@ class SkyModel(CovarianceMixin, ModelBase):
             mask = geom.region_mask([mask.geom.region])
 
         try:
-            mask_cutout = mask.cutout(
-                position=self.position,
-                width=(2 * self.evaluation_radius + CUTOUT_MARGIN + margin),
-            )
+            width = 2 * self.evaluation_radius + CUTOUT_MARGIN + margin
+            width = self.spatial_model._evaluation_width(mask.geom, width)
+            mask_cutout = mask.cutout(position=self.position, width=width)
             contributes = np.any(mask_cutout.data)
         except (NoOverlapError, ValueError):
             contributes = False

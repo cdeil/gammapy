@@ -236,8 +236,11 @@ class MapEvaluator:
                 )
 
             if self.contributes and not self.geom.is_region:
+                width = self.model.spatial_model._evaluation_width(
+                    self.geom, self.cutout_width
+                )
                 self.exposure = exposure._cutout_view(
-                    position=self.position, width=self.cutout_width, odd_npix=True
+                    position=self.position, width=width, odd_npix=True
                 )
 
         self.reset_cache_properties()
