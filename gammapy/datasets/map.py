@@ -532,8 +532,6 @@ class MapDataset(Dataset):
         self.counts = counts
         self.exposure = exposure
         self.background = background
-        self._background_cached = None
-        self._background_parameters_cached = None
 
         self.mask_fit = mask_fit
 
@@ -675,6 +673,7 @@ class MapDataset(Dataset):
     def models(self, models):
         """Models setter."""
         self._evaluators = {}
+        self._reset_background_cache()
         if models is not None:
             models = DatasetModels(models)
             models = models.select(datasets_names=self.name)
@@ -800,6 +799,9 @@ class MapDataset(Dataset):
         """
         background = self.background
         if self.background_model and background:
+            # Stacking can make the cached prediction the new input map.
+            if self._background_cached is background:
+                self._reset_background_cache()
             if self._background_parameters_changed:
                 values = self.background_model.evaluate_geom(geom=self.background.geom)
                 if self._background_cached is None:
@@ -811,6 +813,10 @@ class MapDataset(Dataset):
             return self._background_cached
         else:
             return background
+
+    def _reset_background_cache(self):
+        self._background_cached = None
+        self._background_parameters_cached = None
 
     @property
     def _background_parameters_changed(self):

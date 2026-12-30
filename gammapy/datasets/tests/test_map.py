@@ -1366,6 +1366,38 @@ def test_npred_no_cache(sky_model, geom, geom_etrue):
     dmap.USE_NPRED_CACHE = True
 
 
+def test_stack_background_model():
+    axis = MapAxis.from_energy_bounds("1 TeV", "2 TeV", nbin=1)
+    geom = WcsGeom.create(npix=(1, 1), axes=[axis])
+    dataset = MapDataset(background=Map.from_geom(geom, data=50))
+    dataset.models = FoVBackgroundModel(dataset_name=dataset.name)
+    norm = dataset.background_model.spectral_model.norm
+    norm.value = 1.2
+    dataset.stack(MapDataset(background=Map.from_geom(geom, data=60)))
+    assert_allclose(dataset.background.data, 120)
+
+    # Returning to the same normalization must give the same prediction.
+    for value, expected in [(1.2, 144), (1.1, 132), (1.2, 144)]:
+        norm.value = value
+        assert_allclose(dataset.npred_background().data, expected)
+    assert_allclose(dataset.background.data, 120)
+
+
+def test_replace_background_model():
+    axis = MapAxis.from_energy_bounds("1 TeV", "2 TeV", nbin=1)
+    geom = WcsGeom.create(npix=(1, 1), axes=[axis])
+    dataset = MapDataset(background=Map.from_geom(geom, data=50))
+    dataset.models = FoVBackgroundModel(dataset_name=dataset.name)
+    dataset.background_model.spectral_model.norm.value = 1.1
+    dataset.background = dataset.npred_background().copy()
+
+    # A new model can have the same parameters as the previous one.
+    dataset.models = FoVBackgroundModel(dataset_name=dataset.name)
+    dataset.background_model.spectral_model.norm.value = 1.1
+    assert_allclose(dataset.npred_background().data, 60.5)
+    assert_allclose(dataset.background.data, 55)
+
+
 def test_stack_npred():
     pwl = PowerLawSpectralModel()
     gauss = GaussianSpatialModel(sigma="0.2 deg")
