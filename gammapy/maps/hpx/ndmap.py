@@ -148,9 +148,41 @@ class HpxNDMap(HpxMap):
 
         return wcs_tiles
 
+    @staticmethod
+    def _explicit_pixels(hdu, geom):
+        """Match GADF rows to the geometry's ascending HEALPix indices."""
+        if "PIX" not in hdu.columns.names:
+            raise ValueError("EXPLICIT maps require a PIX column")
+        pix = hdu.data["PIX"]
+        if pix.ndim != 1 or pix.dtype.kind not in "iu" or not pix.size:
+            raise ValueError("PIX must contain one integer per row")
+        npix = 12 * int(geom.nside.item()) ** 2
+        if pix.min() < 0 or pix.max() >= npix:
+            raise ValueError("PIX index out of range for NSIDE")
+
+        order = slice(None)
+        if np.any(pix[1:] < pix[:-1]):
+            order = np.argsort(pix)
+            pix = pix[order]
+        if np.any(pix[1:] == pix[:-1]):
+            raise ValueError("Found duplicate PIX indices")
+
+        if geom.is_allsky:
+            if pix.size < npix:
+                geom = HpxGeom(
+                    geom.nside, geom.nest, geom.frame, region=(pix,), axes=geom.axes
+                )
+        elif not np.array_equal(geom._ipix, pix):
+            raise ValueError("PIX indices disagree with HPX_REG")
+        return geom, order
+
     @classmethod
     def from_hdu(cls, hdu, hdu_bands=None, format=None, colname=None):
         """Make a HpxNDMap object from a FITS HDU.
+
+        GADF EXPLICIT maps use the PIX column to identify pixels in all
+        bands. Rows need not be sorted. If given, HPX_REG must describe
+        the same set of pixels.
 
         Parameters
         ----------
@@ -186,6 +218,9 @@ class HpxNDMap(HpxMap):
             format = HpxConv.identify_hpx_format(hdu.header)
 
         geom = HpxGeom.from_header(hdu.header, hdu_bands, format=format)
+        order = slice(None)
+        if format == "gadf" and hdu.header.get("INDXSCHM") == "EXPLICIT":
+            geom, order = cls._explicit_pixels(hdu, geom)
 
         hpx_conv = HPX_FITS_CONVENTIONS[format]
 
@@ -219,12 +254,12 @@ class HpxNDMap(HpxMap):
                         cnames.append(c)
             nbin = len(cnames)
             if nbin == 1:
-                map_out.data = hdu.data.field(cnames[0]).reshape(geom.data_shape)
+                map_out.data = hdu.data.field(cnames[0])[order].reshape(geom.data_shape)
             else:
                 for idx, cname in enumerate(cnames):
                     # TODO: check whether reshaping is needed here. Is this tested?
                     idx = np.unravel_index(idx, shape)
-                    map_out.data[idx + (slice(None),)] = hdu.data.field(cname)
+                    map_out.data[idx + (slice(None),)] = hdu.data.field(cname)[order]
 
         return map_out
 

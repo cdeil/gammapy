@@ -94,6 +94,45 @@ def test_hpxmap_read_write(tmp_path, nside, nested, frame, region, axes):
     m4 = Map.read(path, map_type="hpx")
 
 
+@pytest.mark.parametrize("with_region", [True, False])
+def test_explicit_pixels(with_region):
+    axis = MapAxis.from_energy_bounds("1 TeV", "4 TeV", nbin=2)
+    geom = HpxGeom(nside=8, region="DISK(0,0,20)", axes=[axis])
+    m = Map.from_geom(geom)
+    m.data[:, 0] = [3, 5]
+    hdus = m.to_hdulist()
+    table = hdus["SKYMAP"]
+    if not with_region:
+        del table.header["HPX_REG"]
+        # The GADF example repeats the resolution in the bands table.
+        hdus[table.header["BANDSHDU"]].columns.add_col(
+            fits.Column(name="NSIDE", format="J", array=[8, 8])
+        )
+
+    # Reordering whole rows must not move either energy bin on the sky.
+    table.data = table.data[::-1].copy()
+    restored = Map.from_hdulist(hdus)
+    assert_allclose(restored.data, m.data)
+    assert_allclose(restored.geom.to_image().get_idx()[0], geom.to_image().get_idx()[0])
+    assert_allclose(Map.from_hdulist(restored.to_hdulist()).data, m.data)
+
+
+def test_invalid_explicit_pixels():
+    hdus = HpxNDMap.create(nside=8, region="DISK(0,0,20)").to_hdulist()
+    pix = hdus["SKYMAP"].data["PIX"]
+    pix[0] = pix[1]
+    with pytest.raises(ValueError, match="duplicate"):
+        Map.from_hdulist(hdus)
+
+    pix[0] = 0
+    with pytest.raises(ValueError, match="HPX_REG"):
+        Map.from_hdulist(hdus)
+
+    pix[0] = 768
+    with pytest.raises(ValueError, match="out of range"):
+        Map.from_hdulist(hdus)
+
+
 def test_hpxmap_read_write_fgst(tmp_path):
     path = tmp_path / "tmp.fits"
 

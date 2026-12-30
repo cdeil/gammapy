@@ -124,12 +124,14 @@ class HpxGeom(Geom):
 
             self._ipix = ravel_hpx_index(region, self.npix_max)
             self._ipix = np.unique(self._ipix)
-            region = unravel_hpx_index(self._ipix, self.npix_max)
-            self._region = "explicit"
             self._indxschm = "EXPLICIT"
-            if len(region) == 1:
-                self._npix = np.array([len(region[0])])
+            if len(region) == 1 and self.nside.size == 1:
+                # A single list of pixels applies to every band.
+                self._region = (self._ipix,)
+                self._npix = np.array([len(self._ipix)])
             else:
+                self._region = "explicit"
+                region = unravel_hpx_index(self._ipix, self.npix_max)
                 self._npix = np.zeros(self.shape_axes, dtype=int)
                 idx = np.ravel_multi_index(region[1:], self.shape_axes)
                 cnt = np.unique(idx, return_counts=True)
@@ -420,7 +422,7 @@ class HpxGeom(Geom):
     @property
     def region(self):
         """Region string."""
-        return self._region
+        return "explicit" if isinstance(self._region, tuple) else self._region
 
     @property
     def is_allsky(self):
@@ -434,10 +436,7 @@ class HpxGeom(Geom):
         False for multi-resolution or irregular geometries.
         If True, all image planes have the same pixel geometry.
         """
-        if self.nside.size > 1 or self.region == "explicit":
-            return False
-        else:
-            return True
+        return self.nside.size == 1 and self._region != "explicit"
 
     @property
     def center_coord(self):
@@ -668,7 +667,7 @@ class HpxGeom(Geom):
 
     def to_image(self):
         return self.__class__(
-            np.max(self.nside), self.nest, frame=self.frame, region=self.region
+            np.max(self.nside), self.nest, frame=self.frame, region=self._region
         )
 
     def to_cube(self, axes):
@@ -677,7 +676,7 @@ class HpxGeom(Geom):
             np.max(self.nside),
             self.nest,
             frame=self.frame,
-            region=self.region,
+            region=self._region,
             axes=axes,
         )
 
@@ -937,6 +936,11 @@ class HpxGeom(Geom):
 
         if hdu_bands is not None and "NSIDE" in hdu_bands.columns.names:
             nside = hdu_bands.data.field("NSIDE").reshape(axes.shape).astype(int)
+            if format == "gadf" and header.get("INDXSCHM") == "EXPLICIT":
+                # GADF allows the common resolution to be repeated per band.
+                if not np.all(nside == nside.flat[0]):
+                    raise ValueError("EXPLICIT maps require a single NSIDE")
+                nside = nside.flat[0]
         elif "NSIDE" in header:
             nside = header["NSIDE"]
         elif "ORDER" in header:
@@ -1020,7 +1024,7 @@ class HpxGeom(Geom):
         if self.frame == "icrs":
             header["EQUINOX"] = (2000.0, "Equinox of RA & DEC specifications")
 
-        if self.region:
+        if isinstance(self._region, str):
             header["HPX_REG"] = self._region
 
         return header
